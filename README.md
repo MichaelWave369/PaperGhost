@@ -18,6 +18,10 @@ Created from the July 4, 2026 *PaperGhost / CodexOS Master Design Spec v0.1*. Th
 
 **Important v0.1 limits:** Imported publications are stored **only in this browser's origin**; clearing site data, using private browsing, changing devices or reinstalling browsers can delete the library. IndexedDB is **not encrypted**, is not an archival backup, and browser storage limits apply. Always keep your original files. MDX is rendered as Markdown, never executed as code. PDF source pages are preserved as pages rather than reflowed. CBR, OCR, DRM circumvention, magazine authoring, actual newspaper folding and cross-device sync are not implemented.
 
+## ΦBloom369 Source Anchors (Rung 12)
+
+Notes may optionally attach a source SHA-256 and a location: a rendered PDF page, single CBZ page, image, or EPUB CFI; for Markdown and plain text, a selected passage that occurs once, exactly as decoded from the source, with UTF-16 offsets. Repeated or formatting-transformed selections are refused rather than guessed. A note may remain unanchored and existing notes are unchanged. Two-page comic spreads require switching to single-page mode to capture a new anchor. The capture remains visible with the note and is not a claim that its interpretation is correct. GhostShelf v1 backups preserve optional anchors, check format and source identity, and verify text offsets against source bytes on export and restore. No sharing or new database migration.
+
 ## ΦBloom369 Foundation (Rung 11)
 
 See the [ΦBloom369 roadmap](docs/PHIBLOOM369.md). New readers can start directly with an original Field Guide. The Recovery Desk can verify a selected GhostShelf ZIP's manifest and source hashes without restoring or accessing the local database. This is not a guarantee of future restoration or storage capacity. Restores now preserve existing note and receipt IDs as well as reading state, worksheets, and learning progress in a single conflict-checking transaction. A mismatched publication ID aborts the entire merge. No additional storage migration or remote service.

@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import type { InkReceipt, PersonalNote, Publication } from '../types';
 import type { LearningProgress } from './trails';
 import type { WorksheetDraft } from './worksheets';
+import { validateAnchor, matchesTextAnchor } from './anchors';
 import { validateWorksheetDraft, MAX_WORKSHEET_DRAFTS } from './worksheets';
 import { allLearningProgress, allPublications, allWorksheetDrafts, notesFor, receiptsFor, restoreSnapshot, sourceBlob } from './db';
 
@@ -122,6 +123,7 @@ export function validateManifest(raw: unknown): BackupManifest {
     throw new Error('The GhostShelf backup has invalid or excessive record counts.');
   }
   const ids = new Set<string>();
+  const byId = new Map<string, Publication>();
   let totalBytes = 0;
   for (const item of raw.publications) {
     if (!record(item) || !validPublication(item.metadata) || !string(item.sourcePath)) {
@@ -132,11 +134,13 @@ export function validateManifest(raw: unknown): BackupManifest {
       throw new Error('The GhostShelf backup contains a duplicate or unsafe source reference.');
     }
     ids.add(publication.id);
+    byId.set(publication.id, publication);
     totalBytes += publication.size;
     if (totalBytes > MAX_RESTORED_TOTAL_BYTES) throw new Error('This backup exceeds the 500 MB restore limit.');
   }
   for (const note of raw.notes) {
-    if (!validNote(note) || !ids.has(note.publicationId)) throw new Error('This backup has invalid or orphaned reading notes.');
+    if (!validNote(note) || !ids.has(note.publicationId) ||
+      (note.anchor !== undefined && !validateAnchor(note.anchor, byId.get(note.publicationId)!))) throw new Error('This backup has invalid or orphaned reading notes or anchors.');
   }
   for (const receipt of raw.receipts) {
     if (!validReceipt(receipt) || !ids.has(receipt.publicationId)) throw new Error('This backup has invalid or orphaned InkLedger receipts.');
@@ -170,6 +174,13 @@ export async function sha256(blob: Blob): Promise<string> {
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
+async function verifyTextAnchors(notes: PersonalNote[], sourceId: string, blob: Blob): Promise<void> {
+  const anchored = notes.filter(note => note.publicationId === sourceId && note.anchor?.kind === 'text');
+  if (!anchored.length) return;
+  const text = await blob.text();
+  if (anchored.some(note => !matchesTextAnchor(text, note.anchor!))) throw new Error('A note text anchor does not match its original source.');
+}
+
 /** Pure archive helper also used by tests; no IndexedDB interaction. */
 export async function createBackupArchive(
   publications: { metadata: Publication; source: Blob }[],
@@ -185,6 +196,7 @@ export async function createBackupArchive(
     if (source.size !== metadata.size || (await sha256(source)) !== metadata.hash) {
       throw new Error('Source integrity check failed for ' + metadata.title + '. No backup was created.');
     }
+    await verifyTextAnchors(notes, metadata.id, source);
     const sourcePath = 'sources/' + metadata.id + '.bin';
     zip.file(sourcePath, new Uint8Array(await source.arrayBuffer()));
     entries.push({ metadata, sourcePath });
@@ -235,6 +247,7 @@ async function readVerifiedBackup(archive: Blob): Promise<{ manifest: BackupMani
     if (data.size !== item.metadata.size || (await sha256(data)) !== item.metadata.hash) {
       throw new Error('A backed-up source failed the integrity check: ' + item.metadata.title + '. No changes were made.');
     }
+    await verifyTextAnchors(manifest.notes, item.metadata.id, data);
     sources.push({ publication: item.metadata, source: data });
   }
   return { manifest, sources };

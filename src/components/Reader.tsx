@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import JSZip from 'jszip';
@@ -6,10 +6,12 @@ import ePub from 'epubjs';
 import { GlobalWorkerOptions, getDocument } from 'pdfjs-dist';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { InkReceipt, PersonalNote, Publication, PageSkin } from '../types';
+import type { InkReceipt, PersonalNote, Publication, PageSkin, ReadingAnchor } from '../types';
 import { PAGE_SKINS } from '../types';
 import { addNote, addReceipt, notesFor, receiptsFor, sourceBlob } from '../lib/db';
 import { friendlyBytes, localDate, naturalCompare } from '../lib/utils';
+import { anchorLabel, validateAnchor, exactTextAnchor } from '../lib/anchors';
+import { sha256 } from '../lib/backup';
 import { GhostMark } from './GhostMark';
 import { addBookmark, bookmarkMatches, bookmarkTarget, canBookmark, removeBookmark } from '../lib/bookmarks';
 import { comicNextPage, comicPreviousPage, comicSpreadPages, comicSpreadStart, PDF_FOLD_REGIONS } from '../lib/readingLayout';
@@ -77,8 +79,8 @@ function usePageArrows(
   }, [page, total, step, direction]);
 }
 
-function PdfPages({ blob, publication, onPage }: {
-  blob: Blob; publication: Publication; onPage: (page: number) => void;
+function PdfPages({ blob, publication, onPage, onAnchor }: {
+  blob: Blob; publication: Publication; onPage: (page: number) => void; onAnchor: (anchor: ReadingAnchor | null) => void;
 }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState('');
@@ -107,6 +109,7 @@ function PdfPages({ blob, publication, onPage }: {
   }, [blob]);
 
   useEffect(() => {
+    onAnchor(null);
     if (!pdf || !canvasRef.current || !wrapRef.current) return;
     let cancelled = false;
     let renderTask: RenderTask | undefined;
@@ -131,13 +134,13 @@ function PdfPages({ blob, publication, onPage }: {
         if (!context) throw new Error('Canvas rendering is unavailable.');
         renderTask = page.render({ canvasContext: context, viewport: scaled });
         await renderTask.promise;
-        if (!cancelled) setCanvasSize({ width, height });
+        if (!cancelled) { setCanvasSize({ width, height }); onAnchor({ kind: 'page', page: page.pageNumber, sourceSha256: publication.hash.toLowerCase() }); }
       } catch (reason) {
         if (!cancelled && !(reason instanceof Error && reason.name === 'RenderingCancelledException')) setError(String(reason));
       }
     })();
-    return () => { cancelled = true; renderTask?.cancel(); };
-  }, [pdf, publication.page]);
+    return () => { cancelled = true; renderTask?.cancel(); onAnchor(null); };
+  }, [pdf, publication.page, publication.hash, onAnchor]);
 
   const pageCount = pdf?.numPages || 1;
   const activeFold = publication.skin === 'newspaper' ? fold : 'whole';
@@ -168,11 +171,12 @@ function PdfPages({ blob, publication, onPage }: {
   );
 }
 
-function ComicPages({ blob, publication, onPage, onPreferences }: {
+function ComicPages({ blob, publication, onPage, onPreferences, onAnchor }: {
   blob: Blob;
   publication: Publication;
   onPage: (page: number) => void;
   onPreferences: (changes: Partial<Pick<Publication, 'comicDirection' | 'comicSpread'>>) => void;
+  onAnchor: (anchor: ReadingAnchor | null) => void;
 }) {
   const [archive, setArchive] = useState<{ zip: JSZip; entries: string[] } | null>(null);
   const [images, setImages] = useState<{ page: number; url: string }[]>([]);
@@ -204,6 +208,7 @@ function ComicPages({ blob, publication, onPage, onPreferences }: {
     let active = true;
     let createdUrls: string[] = [];
     setImages([]);
+    onAnchor(null);
     setError('');
     void (async () => {
       const decoded = await Promise.all(visiblePages.map(async pageNumber => {
@@ -221,8 +226,9 @@ function ComicPages({ blob, publication, onPage, onPreferences }: {
     return () => {
       active = false;
       createdUrls.forEach(url => URL.revokeObjectURL(url));
+      onAnchor(null);
     };
-  }, [archive, publication.page, spread, direction]);
+  }, [archive, publication.page, spread, direction, onAnchor]);
 
   const step = spread ? 2 : 1;
   const next = () => onPage(comicNextPage(start, count, spread));
@@ -244,7 +250,7 @@ function ComicPages({ blob, publication, onPage, onPreferences }: {
       {error ? <p className="error" role="alert">{error}</p> : null}
       {!archive && !error ? <p>Opening the comic archive…</p> : null}
       <div className={'comic-spread' + (spread ? ' two-up' : '')} role="group" aria-label={spread ? 'Two-page comic spread' : 'Comic page'}>
-        {images.map(image => <img key={image.page} className="comic-page" src={image.url} alt={'Comic page ' + image.page} />)}
+        {images.map(image => <img key={image.page} className="comic-page" src={image.url} alt={'Comic page ' + image.page} onLoad={() => { if (!spread && image.page === publication.page) onAnchor({ kind: 'page', page: image.page, sourceSha256: publication.hash.toLowerCase() }); }} />)}
       </div>
       {archive ? (
         <nav className="page-controls" aria-label="Comic page navigation">
@@ -258,14 +264,14 @@ function ComicPages({ blob, publication, onPage, onPreferences }: {
   );
 }
 
-function ImagePage({ blob }: { blob: Blob }) {
+function ImagePage({ blob, publication, onAnchor }: { blob: Blob; publication: Publication; onAnchor: (anchor: ReadingAnchor | null) => void }) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     const imageUrl = URL.createObjectURL(blob);
     setUrl(imageUrl);
-    return () => URL.revokeObjectURL(imageUrl);
-  }, [blob]);
-  return <div className="document-viewer">{url ? <img className="comic-page" src={url} alt="Imported scanned page" /> : null}</div>;
+    return () => { URL.revokeObjectURL(imageUrl); onAnchor(null); };
+  }, [blob, onAnchor]);
+  return <div className="document-viewer">{url ? <img className="comic-page" src={url} alt="Imported scanned page" onLoad={() => onAnchor({ kind: 'page', page: 1, sourceSha256: publication.hash.toLowerCase() })} /> : null}</div>;
 }
 
 function TextPages({ blob, markdown }: { blob: Blob; markdown: boolean }) {
@@ -282,7 +288,7 @@ function TextPages({ blob, markdown }: { blob: Blob; markdown: boolean }) {
   );
 }
 
-function EpubPages({ blob, publication, onLocator }: { blob: Blob; publication: Publication; onLocator: (locator: string) => void }) {
+function EpubPages({ blob, publication, onLocator, onAnchor }: { blob: Blob; publication: Publication; onLocator: (locator: string) => void; onAnchor: (anchor: ReadingAnchor | null) => void }) {
   const elementRef = useRef<HTMLDivElement>(null);
   const renditionRef = useRef<any>(null);
   const renderedLocatorRef = useRef<string | undefined>(undefined);
@@ -298,13 +304,14 @@ function EpubPages({ blob, publication, onLocator }: { blob: Blob; publication: 
       if (event.altKey || event.metaKey || event.ctrlKey || target?.closest('input,textarea,select,button')) return;
       if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
         event.preventDefault();
+        onAnchor(null);
         if (event.key === 'ArrowRight') void renditionRef.current?.next();
         else void renditionRef.current?.prev();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [onAnchor]);
 
   useEffect(() => {
     let active = true;
@@ -318,7 +325,7 @@ function EpubPages({ blob, publication, onLocator }: { blob: Blob; publication: 
         renditionRef.current = rendition;
         rendition.on('relocated', (location: any) => {
           const locator = location?.start?.cfi;
-          if (active && locator) { renderedLocatorRef.current = locator; onLocatorRef.current(locator); }
+          if (active && locator) { renderedLocatorRef.current = locator; onLocatorRef.current(locator); onAnchor({ kind: 'epub', cfi: locator, sourceSha256: publication.hash.toLowerCase() }); }
         });
         await rendition.display(desiredLocatorRef.current || undefined);
       } catch (reason) {
@@ -329,28 +336,30 @@ function EpubPages({ blob, publication, onLocator }: { blob: Blob; publication: 
       active = false;
       renditionRef.current = null;
       if (book) book.destroy();
+      onAnchor(null);
     };
-  }, [blob, publication.id]);
+  }, [blob, publication.id, publication.hash, onAnchor]);
 
   // External bookmark jumps move the active rendition without remounting the EPUB.
   useEffect(() => {
     const requested = publication.locator;
     const rendition = renditionRef.current;
     if (!requested || !rendition || requested === renderedLocatorRef.current) return;
+    onAnchor(null);
     renderedLocatorRef.current = requested;
     void Promise.resolve(rendition.display(requested)).catch((reason: unknown) => {
       setError('Could not open this saved EPUB location: ' + String(reason));
     });
-  }, [publication.locator]);
+  }, [publication.locator, onAnchor]);
 
   return (
     <div className="epub-reader">
       {error ? <p className="error" role="alert">EPUB could not open: {error}</p> : null}
       <div className="epub-frame" ref={elementRef} aria-label="EPUB book pages" />
       <nav className="page-controls" aria-label="EPUB page navigation">
-        <button type="button" onClick={() => renditionRef.current?.prev()}>← Previous</button>
+        <button type="button" onClick={() => { onAnchor(null); void renditionRef.current?.prev(); }}>← Previous</button>
         <span>EPUB edition</span>
-        <button type="button" onClick={() => renditionRef.current?.next()}>Next →</button>
+        <button type="button" onClick={() => { onAnchor(null); void renditionRef.current?.next(); }}>Next →</button>
       </nav>
     </div>
   );
@@ -366,6 +375,13 @@ export function Reader({ publication, onChange, onClose }: ReaderProps) {
   const [notes, setNotes] = useState<PersonalNote[]>([]);
   const [receipts, setReceipts] = useState<InkReceipt[]>([]);
   const [draft, setDraft] = useState('');
+  const [draftAnchor, setDraftAnchor] = useState<ReadingAnchor | null>(null);
+  const [observedAnchor, setObservedAnchor] = useState<ReadingAnchor | null>(null);
+  const [anchorError, setAnchorError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const onAnchor = useCallback((anchor: ReadingAnchor | null) => setObservedAnchor(anchor), []);
+  const readerStage = useRef<HTMLElement>(null);
+
 
   useEffect(() => {
     let active = true;
@@ -399,17 +415,51 @@ export function Reader({ publication, onChange, onClose }: ReaderProps) {
     onChange({ ...publication, bookmarks: removeBookmark(publication, id), updatedAt: new Date().toISOString() });
   };
 
+  const captureAnchor = async () => {
+    setAnchorError('');
+    if (!blob || saving) return;
+    setDraftAnchor(null);
+    setSaving(true);
+    try {
+      const textView = publication.format === 'text' || publication.format === 'markdown';
+      let selectedText = '';
+      if (textView) {
+        const selected = window.getSelection();
+        const area = readerStage.current?.querySelector('.text-page');
+        if (!selected || !selected.anchorNode || !selected.focusNode || !area ||
+            !area.contains(selected.anchorNode) || !area.contains(selected.focusNode)) throw new Error('Select a short passage in the reading area first.');
+        selectedText = selected.toString();
+      } else if (!observedAnchor || !validateAnchor(observedAnchor, publication) ||
+            (observedAnchor.kind === 'page' && observedAnchor.page !== publication.page) ||
+            (observedAnchor.kind === 'epub' && observedAnchor.cfi !== publication.locator) ||
+            (publication.format === 'cbz' && publication.comicSpread)) {
+        throw new Error('Wait for the current single-page source location to finish rendering.');
+      }
+      const hash = await sha256(blob);
+      if (hash !== publication.hash.toLowerCase()) throw new Error('Source integrity is unavailable.');
+      const anchor = textView ? exactTextAnchor(await blob.text(), selectedText, hash) : observedAnchor;
+      if (!anchor) throw new Error('Select up to 500 characters that match one exact source passage. Formatted or repeated text may not match.');
+      setDraftAnchor(anchor);
+    } catch (reason) {
+      setAnchorError(String(reason));
+    } finally { setSaving(false); }
+  };
   const saveNote = async () => {
-    if (!draft.trim()) return;
+    if (!draft.trim() || saving) return;
+    setSaving(true);
+    setAnchorError('');
+    try {
     const at = new Date().toISOString();
-    await addNote({ id: crypto.randomUUID(), publicationId: publication.id, text: draft.trim(), createdAt: at });
+    await addNote({ id: crypto.randomUUID(), publicationId: publication.id, text: draft.trim(), createdAt: at, ...(draftAnchor ? { anchor: draftAnchor } : {}) });
     await addReceipt({
       id: crypto.randomUUID(), publicationId: publication.id, kind: 'note',
-      sourceSha256: publication.hash, at, detail: 'Added a private reading note'
+      sourceSha256: publication.hash, at, detail: draftAnchor ? 'Added a private source-anchored reading note' : 'Added a private reading note'
     });
     setNotes(await notesFor(publication.id));
     setReceipts(await receiptsFor(publication.id));
     setDraft('');
+    setDraftAnchor(null);
+    } catch (reason) { setAnchorError(String(reason)); } finally { setSaving(false); }
   };
 
   const exportLedger = async () => {
@@ -446,14 +496,14 @@ export function Reader({ publication, onChange, onClose }: ReaderProps) {
         </div>
       </header>
       <div className="reader-content">
-        <main className="paper-stage">
+        <main className="paper-stage" ref={readerStage}>
           <div className="edition-label">{publication.skin.toUpperCase()} EDITION · PAPERGHOST</div>
           {error ? <p className="error" role="alert">{error}</p> : null}
           {!blob && !error ? <p className="loading">Opening your local publication…</p> : null}
-          {blob && publication.format === 'pdf' ? <PdfPages blob={blob} publication={publication} onPage={changePage} /> : null}
-          {blob && publication.format === 'cbz' ? <ComicPages blob={blob} publication={publication} onPage={changePage} onPreferences={changes => onChange({ ...publication, ...changes, updatedAt: new Date().toISOString() })} /> : null}
-          {blob && publication.format === 'image' ? <ImagePage blob={blob} /> : null}
-          {blob && publication.format === 'epub' ? <EpubPages blob={blob} publication={publication} onLocator={changeLocator} /> : null}
+          {blob && publication.format === 'pdf' ? <PdfPages blob={blob} publication={publication} onPage={changePage} onAnchor={onAnchor} /> : null}
+          {blob && publication.format === 'cbz' ? <ComicPages blob={blob} publication={publication} onPage={changePage} onPreferences={changes => onChange({ ...publication, ...changes, updatedAt: new Date().toISOString() })} onAnchor={onAnchor} /> : null}
+          {blob && publication.format === 'image' ? <ImagePage blob={blob} publication={publication} onAnchor={onAnchor} /> : null}
+          {blob && publication.format === 'epub' ? <EpubPages blob={blob} publication={publication} onLocator={changeLocator} onAnchor={onAnchor} /> : null}
           {blob && (publication.format === 'markdown' || publication.format === 'text') ? <TextPages blob={blob} markdown={publication.format === 'markdown'} /> : null}
         </main>
         {showBookmarks ? (
@@ -489,8 +539,14 @@ export function Reader({ publication, onChange, onClose }: ReaderProps) {
             <h2>Margin notes</h2>
             <p>Private notes live outside the imported source.</p>
             <textarea value={draft} onChange={event => setDraft(event.target.value)} rows={5} placeholder="Write a thought worth keeping…" aria-label="New personal note"/>
-            <button type="button" onClick={() => void saveNote()} disabled={!draft.trim()}>Save note</button>
-            {notes.length ? notes.map(note => <div className="note" key={note.id}><small>{localDate(note.createdAt)}</small><p>{note.text}</p></div>) : <p className="sidebar-empty">No notes yet.</p>}
+            {(publication.format !== 'cbz' || !publication.comicSpread) && <div>
+              <button type="button" disabled={saving || !blob} onMouseDown={event => event.preventDefault()} onClick={() => void captureAnchor()}>{publication.format === 'text' || publication.format === 'markdown' ? 'Attach selected passage' : 'Attach current rendered location'}</button>
+              <p>Optional source anchor; no sharing. For text, select a short unique passage before attaching.</p>
+            </div>}
+            {draftAnchor && <div><p role="status">Attached: {anchorLabel(draftAnchor)}{draftAnchor.kind === 'text' ? ' · “' + draftAnchor.quote + '”' : ''}</p><button type="button" onClick={() => setDraftAnchor(null)}>Remove anchor</button></div>}
+            {anchorError && <p role="alert" className="error">{anchorError}</p>}
+            <button type="button" onClick={() => void saveNote()} disabled={!draft.trim() || saving}>Save note</button>
+            {notes.length ? notes.map(note => <div className="note" key={note.id}><small>{localDate(note.createdAt)}{note.anchor ? " · " + anchorLabel(note.anchor) : " · No source anchor"}</small>{note.anchor?.kind === "text" && <blockquote>{note.anchor.quote}</blockquote>}{note.anchor?.kind === 'epub' && <code className="hash">{note.anchor.cfi}</code>}<p>{note.text}</p></div>) : <p className="sidebar-empty">No notes yet.</p>}
           </aside>
         ) : null}
         {showLedger ? (
