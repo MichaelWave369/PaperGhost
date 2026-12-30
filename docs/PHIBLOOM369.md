@@ -15,3 +15,5 @@ PaperGhost's next goal is portable, passage-anchored, consent-based exchange of 
 | 19 | Convergence | Qualified contracts for Home services; no automatic integration |
 
 Each rung requires tests, privacy review, and a reversible release. Preserve the original seven collaborator perspectives and human decision records; the private founding experiment is never bundled with the public app. Full-shelf ingestion, automatic publishing, service dispatch, unqualified claims, and behavior surveillance are out of scope. No new repository is required.
+
+R11–R19 now have PaperGhost-side implementation candidates and regression fixtures. The R19 [Home contract](HOME-INTEROP.md) is a manual review-only envelope rather than a live Home integration. Neither the private founding experiment nor collaborator transcripts are shipped. Fixture results and hosted CI are reproducible engineering checks; they do not establish independently reviewed claims, browser/print qualification, production readiness or native Home service authorization.

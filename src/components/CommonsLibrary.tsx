@@ -5,6 +5,7 @@ import type { GuidePackItem } from '../lib/guidePack';
 import { LearningTrails } from './LearningTrails';
 import { WorksheetWorkbench } from './WorksheetWorkbench';
 import { Pressroom } from './Pressroom';
+import { HomeHandoffDesk } from './HomeHandoffDesk';
 import type { Publication } from '../types';
 import {
   COMMONS_CATEGORIES, COMMONS_RESOURCES, filterCommons
@@ -73,6 +74,7 @@ export function CommonsLibrary({ publications, busy, onAddGuide, onOpenPublicati
       <LearningTrails guidePublicationIds={ownedGuideIds} busy={busy} onAddGuide={onAddGuide} onOpenPublication={onOpenPublication} />
       <WorksheetWorkbench />
       <Pressroom />
+      <HomeHandoffDesk />
       <div className="commons-controls">
         <div className="commons-categories" role="group" aria-label="Library topics">
           <button type="button" className={category === 'All' ? 'active' : ''} aria-pressed={category === 'All'} onClick={() => setCategory('All')}>All topics</button>
