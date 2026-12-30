@@ -74,7 +74,7 @@ export async function inspectBloomSource(packet: BloomPacket, publication: Publi
   if (publication.format === 'markdown' || publication.format === 'text') {
     const decoded = await source.text();
     if (!packet.contributions.every(({anchor}) => anchor.kind === 'text-location' ? anchor.end <= decoded.length : anchor.kind === 'text' && matchesTextAnchor(decoded, anchor))) return 'Source hash matches, but one or more text locations do not. Do not accept the locations.';
-    return 'Source hash and text ranges match. Omitted excerpts are not verified; claims and authorship remain unverified.';
+    return 'Source hash matches; text ranges are within bounds and included quotes match. Omitted excerpts are not verified; claims and authorship remain unverified.';
   }
   return 'Source hash matches. Page/CFI resolution, claims and authorship remain unverified.';
 }

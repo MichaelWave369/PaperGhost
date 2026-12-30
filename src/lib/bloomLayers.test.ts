@@ -1,0 +1,126 @@
+import 'fake-indexeddb/auto';
+import { describe, expect, it } from 'vitest';
+import JSZip from 'jszip';
+import { createBackupArchive, exportShelfBackup, restoreShelfBackup, verifyShelfBackup, sha256 } from './backup';
+import { acceptBloomLayer, addNote, allPublications, bloomLayersFor, deletePublication, notesFor, removeBloomLayer, savePublication, sourceBlob, storeImport } from './db';
+import { BLOOM_SCHEMA } from './bloom';
+import type { BloomPacket } from './bloom';
+import { MAX_BLOOM_LAYERS, newBloomLayers, requireBloomSource } from './bloomLayers';
+import type { BloomLayer } from './bloomLayers';
+import type { Publication } from '../types';
+
+async function fixture(text = 'A small public fixture for marginalia.') {
+  const source = new Blob([text]);
+  const metadata: Publication = {id:crypto.randomUUID(),title:'Fixture',fileName:'fixture.txt',format:'text',size:source.size,hash:await sha256(source),importedAt:'2026-12-30',updatedAt:'2026-12-30',page:1,skin:'book'};
+  const packet: BloomPacket = {schema:BLOOM_SCHEMA,id:crypto.randomUUID(),createdAt:new Date().toISOString(),source:{sha256:metadata.hash,format:'text'},contributor:'Unverified Reader',rights:'recipient-review-only',contributions:[{id:crypto.randomUUID(),anchor:{kind:'text-location',sourceSha256:metadata.hash,start:0,end:1},text:'An attributed observation.'}]};
+  const layer: BloomLayer = {id:packet.id,publicationId:metadata.id,acceptedAt:new Date().toISOString(),packet};
+  return {source,metadata,packet,layer};
+}
+describe('R14 separately attributed durable Bloom layers',()=>{
+  it('accepts explicitly, preserves original source/notes and treats identical acceptance as idempotent',async()=>{
+    const {source,metadata,packet}=await fixture();
+    await storeImport(metadata,source);
+    const note={id:crypto.randomUUID(),publicationId:metadata.id,text:'Private original',createdAt:'2026-12-30'};
+    await addNote(note);
+    expect(await bloomLayersFor(metadata.id)).toEqual([]);
+    expect(await acceptBloomLayer(metadata,packet)).toBe('added');
+    const first=await bloomLayersFor(metadata.id);
+    expect(first).toHaveLength(1);
+    expect(first[0].packet).toEqual(packet);
+    const reordered=Object.fromEntries(Object.entries(packet).reverse()) as unknown as BloomPacket;
+    expect(await acceptBloomLayer(metadata,reordered)).toBe('existing');
+    expect(await bloomLayersFor(metadata.id)).toEqual(first);
+    expect(await notesFor(metadata.id)).toEqual([note]);
+    await savePublication({...metadata,page:2});
+    await expect(savePublication({...metadata,hash:'b'.repeat(64)})).rejects.toThrow('identity changed');
+    expect((await allPublications()).find(p=>p.id===metadata.id)?.page).toBe(2);
+    expect(await (await sourceBlob(metadata.id)).text()).toBe(await source.text());
+    await expect(storeImport({...metadata,title:'Replace'},new Blob(['replacement']))).rejects.toThrow();
+    expect(await (await sourceBlob(metadata.id)).text()).toBe(await source.text());
+    await removeBloomLayer('wrong-publication',packet.id);
+    expect(await bloomLayersFor(metadata.id)).toEqual(first);
+    await removeBloomLayer(metadata.id,packet.id);
+    expect(await bloomLayersFor(metadata.id)).toEqual([]);
+    expect(await notesFor(metadata.id)).toEqual([note]);
+  });
+  it('refuses collisions on packet and contribution identities, even in concurrent acceptances',async()=>{
+    const {source,metadata,packet}=await fixture();
+    await storeImport(metadata,source);
+    const [a,b]=await Promise.all([acceptBloomLayer(metadata,packet),acceptBloomLayer(metadata,packet)]);
+    expect([a,b].sort()).toEqual(['added','existing']);
+    const first=await bloomLayersFor(metadata.id);
+    await expect(acceptBloomLayer(metadata,{...packet,contributor:'different'})).rejects.toThrow('Conflicting');
+    await expect(acceptBloomLayer(metadata,{...packet,id:crypto.randomUUID()})).rejects.toThrow('Conflicting');
+    expect(await bloomLayersFor(metadata.id)).toEqual(first);
+    const second=await fixture();
+    await storeImport(second.metadata,second.source);
+    await expect(acceptBloomLayer(second.metadata,packet)).rejects.toThrow('Conflicting');
+    expect(await bloomLayersFor(second.metadata.id)).toEqual([]);
+  });
+  it('refuses wrong source, out-of-range anchor, altered quote, and acceptance after deletion',async()=>{
+    const {source,metadata,layer,packet}=await fixture();
+    await storeImport(metadata,source);
+    const wrong={...layer,packet:{...packet,source:{...packet.source,sha256:'b'.repeat(64)}}};
+    await expect(requireBloomSource(wrong,metadata,source)).rejects.toThrow('does not match');
+    const badRange: BloomPacket={...packet,contributions:[{...packet.contributions[0],anchor:{kind:'text-location',sourceSha256:metadata.hash,start:1000,end:1001}}]};
+    await expect(acceptBloomLayer(metadata,badRange)).rejects.toThrow('mismatched text');
+    const badQuote: BloomPacket={...packet,contributions:[{...packet.contributions[0],anchor:{kind:'text',sourceSha256:metadata.hash,start:0,end:1,quote:'Z'}}]};
+    await expect(acceptBloomLayer(metadata,badQuote)).rejects.toThrow('mismatched text');
+    expect(await bloomLayersFor(metadata.id)).toEqual([]);
+    await acceptBloomLayer(metadata,packet);
+    await deletePublication(metadata.id);
+    await expect(savePublication(metadata)).rejects.toThrow('removed');
+    expect(await bloomLayersFor(metadata.id)).toEqual([]);
+    await expect(acceptBloomLayer(metadata,packet)).rejects.toThrow('no local source');
+  });
+  it('round-trips v2 layered archives, reads v1 legacy archives, and verifies without restoring',async()=>{
+    const {source,metadata,layer}=await fixture();
+    const legacy=await createBackupArchive([{metadata,source}],[],[]);
+    const legacyZip=await JSZip.loadAsync(legacy);
+    expect(JSON.parse(await legacyZip.file('manifest.json')!.async('string')).version).toBe(1);
+    expect(await verifyShelfBackup(legacy)).toEqual({publications:1,sourceBytes:source.size});
+    const archive=await createBackupArchive([{metadata,source}],[],[],[],[],[layer]);
+    const zip=await JSZip.loadAsync(archive);
+    const raw=JSON.parse(await zip.file('manifest.json')!.async('string'));
+    expect(raw.version).toBe(2);
+    expect(raw.bloomLayers).toEqual([layer]);
+    expect(await verifyShelfBackup(archive)).toEqual({publications:1,sourceBytes:source.size,bloomLayers:1});
+    expect(await bloomLayersFor(metadata.id)).toEqual([]);
+    expect(await restoreShelfBackup(archive)).toMatchObject({restored:1,bloomLayers:1});
+    expect(await bloomLayersFor(metadata.id)).toEqual([layer]);
+    expect(await restoreShelfBackup(archive)).toMatchObject({restored:0,bloomLayers:0});
+    const exported=await JSZip.loadAsync(await exportShelfBackup());
+    expect(JSON.parse(await exported.file('manifest.json')!.async('string')).bloomLayers).toContainEqual(layer);
+    raw.version=1;
+    zip.file('manifest.json',JSON.stringify(raw));
+    await expect(verifyShelfBackup(await zip.generateAsync({type:'blob'}))).rejects.toThrow('extension');
+  });
+  it('rolls back an entire restore when incoming layer conflicts with an existing identity',async()=>{
+    const {source,metadata,layer,packet}=await fixture();
+    await storeImport(metadata,source);
+    await acceptBloomLayer(metadata,packet);
+    const first=await bloomLayersFor(metadata.id);
+    const other=await fixture('Another unrelated publication.');
+    const archives=await createBackupArchive([{metadata,source},{metadata:other.metadata,source:other.source}],[],[],[],[],[{...layer,packet:{...packet,contributor:'tampered'}}]);
+    const books=await allPublications();
+    await expect(restoreShelfBackup(archives)).rejects.toThrow('Conflicting');
+    expect(await allPublications()).toEqual(books);
+    expect(await bloomLayersFor(metadata.id)).toEqual(first);
+  });
+  it('refuses malformed, orphaned or duplicate layers and enforces the shelf bound',async()=>{
+    const {metadata,source,layer}=await fixture();
+    await expect(createBackupArchive([{metadata,source}],[],[],[],[],[{...layer,publicationId:crypto.randomUUID()}])).rejects.toThrow('orphaned');
+    await expect(createBackupArchive([{metadata,source}],[],[],[],[],[layer,layer])).rejects.toThrow('duplicate');
+    const many=Array.from({length:MAX_BLOOM_LAYERS+1},()=> {
+      const id=crypto.randomUUID();
+      return {...layer,id,packet:{...layer.packet,id,contributions:[{...layer.packet.contributions[0],id:crypto.randomUUID()}]}};
+    });
+    expect(()=>newBloomLayers([],many)).toThrow('limit');
+    const zip=await JSZip.loadAsync(await createBackupArchive([{metadata,source}],[],[],[],[],[layer]));
+    const manifest=JSON.parse(await zip.file('manifest.json')!.async('string'));
+    manifest.bloomLayers[0].packet.contributions[0].anchor.start=1000;
+    manifest.bloomLayers[0].packet.contributions[0].anchor.end=1001;
+    zip.file('manifest.json',JSON.stringify(manifest));
+    await expect(verifyShelfBackup(await zip.generateAsync({type:'blob'}))).rejects.toThrow('text location');
+  });
+});

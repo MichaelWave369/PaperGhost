@@ -104,7 +104,7 @@ The browser stores reading preferences locally alongside your GhostShelf collect
 
 ## Portable GhostShelf backups
 
-Use **Backup ZIP** from GhostShelf to download the full local collection: original source bytes, publication metadata, last reading position, personal notes, and InkLedger receipts. Use **Restore ZIP** to merge a backup into another browser. Backup manifests are versioned and source hashes are verified before applying any writes; existing publication IDs are not overwritten. Files stay in your browser unless you explicitly download a backup. **The ZIP is not encrypted** and may contain personal reading notes: store and share it carefully. Backups are limited to 500 MB of uncompressed originals in this early release.
+Use **Backup ZIP** from GhostShelf to download the full local collection: original source bytes, publication metadata, last reading position, personal notes, InkLedger receipts, and accepted Bloom layers if present. Use **Restore ZIP** to merge a backup into another browser. Backup manifests are versioned and source hashes are verified before applying any writes; existing publication IDs are not overwritten. Files stay in your browser unless you explicitly download a backup. **The ZIP is not encrypted** and may contain personal reading notes and accepted packet text: store and share it carefully. Backups are limited to 500 MB of uncompressed originals in this early release.
 
 ## Run locally
 
@@ -143,3 +143,9 @@ MIT License © 2026 Michael Hughes and contributors.
 ### ΦBloom369 R13 — selected Bloom Packets
 
 Open a publication's Notes panel. Save anchored notes, then select 1–12 notes, enter a contributor label, and prepare an exact preview. Source quotations are opt-in; source filenames, titles, local IDs, other notes and source files are never included automatically. JSON is the bounded portable exchange format; Markdown is a literal, human-readable rendering. A received JSON packet can be inspected against the currently open source without storing it. A hash match identifies source bytes, not truth, permission or authorship. There is no network dispatch, model call or automatic acceptance. Imported previews disappear when the notes panel is closed; original notes and v1 backups are unchanged.
+
+### ΦBloom369 R14 — attributed marginalia
+
+Inspect a received JSON packet against the exact open publication before choosing **Accept this packet locally**. Accepted layers live in a separate IndexedDB v4 store, never the personal-note store. Source hash, format, and text locations must match. A matching packet is not evidence of factual accuracy, authenticated authorship, a publication right or permission to execute. Page/CFI resolution is still unverified. Acceptance is idempotent for identical packets; conflicting packet or contribution identities are refused atomically. The shelf supports up to 48 accepted layers; each can be reviewed, saved locally and explicitly removed.
+
+GhostShelf continues to read existing v1 backups. Backups containing accepted Bloom layers use v2, so older readers refuse the archive rather than quietly dropping the new layers. All source bytes and layer references are checked before one atomic restore. The database upgrade is additive, retaining the previous stores; older app builds cannot open the upgraded v4 database. Do not downgrade the database. Keep a private backup before reverting application code; use a matching v4-capable reader to recover v2 archives.

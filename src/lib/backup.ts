@@ -3,11 +3,13 @@ import type { InkReceipt, PersonalNote, Publication } from '../types';
 import type { LearningProgress } from './trails';
 import type { WorksheetDraft } from './worksheets';
 import { validateAnchor, matchesTextAnchor } from './anchors';
+import type { BloomLayer } from './bloomLayers';
+import { bloomTextLocationsMatch, layerMatchesPublication, MAX_BLOOM_LAYERS, newBloomLayers, validBloomLayer } from './bloomLayers';
 import { validateWorksheetDraft, MAX_WORKSHEET_DRAFTS } from './worksheets';
-import { allLearningProgress, allPublications, allWorksheetDrafts, notesFor, receiptsFor, restoreSnapshot, sourceBlob } from './db';
+import { allBloomLayers, allLearningProgress, allPublications, allWorksheetDrafts, notesFor, receiptsFor, restoreSnapshot, sourceBlob } from './db';
 
 const BACKUP_KIND = 'paperghost.ghostshelf.backup';
-const BACKUP_VERSION = 1;
+const MAX_MANIFEST_BYTES = 12 * 1024 * 1024;
 const MAX_BACKUP_BYTES = 550 * 1024 * 1024;
 const MAX_SOURCE_BYTES = 100 * 1024 * 1024;
 const MAX_RESTORED_TOTAL_BYTES = 500 * 1024 * 1024;
@@ -31,6 +33,7 @@ export interface BackupManifest {
   receipts: InkReceipt[];
   learningProgress?: LearningProgress[];
   worksheetDrafts?: WorksheetDraft[];
+  bloomLayers?: BloomLayer[];
 }
 
 export interface RestoreSummary {
@@ -40,6 +43,7 @@ export interface RestoreSummary {
   receipts: number;
   learningTrails: number;
   worksheets: number;
+  bloomLayers: number;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -112,8 +116,12 @@ function validLearningProgress(value: unknown): value is LearningProgress {
 
 /** Only accept the versioned schema we actually produce. No executable content is restored. */
 export function validateManifest(raw: unknown): BackupManifest {
-  if (!record(raw) || raw.kind !== BACKUP_KIND || raw.version !== BACKUP_VERSION || !string(raw.createdAt)) {
-    throw new Error('This is not a supported PaperGhost GhostShelf v1 backup.');
+  if (!record(raw) || raw.kind !== BACKUP_KIND || (raw.version !== 1 && raw.version !== 2) || !string(raw.createdAt)) {
+    throw new Error('This is not a supported PaperGhost GhostShelf v1/v2 backup.');
+  }
+  if ((raw.version === 1 && raw.bloomLayers !== undefined) ||
+      (raw.version === 2 && (!Array.isArray(raw.bloomLayers) || !raw.bloomLayers.length || raw.bloomLayers.length > MAX_BLOOM_LAYERS))) {
+    throw new Error('Unsupported or invalid Bloom layer extension.');
   }
   if (!Array.isArray(raw.publications) || raw.publications.length > MAX_PUBLICATIONS ||
       !Array.isArray(raw.notes) || raw.notes.length > 100000 ||
@@ -166,6 +174,12 @@ export function validateManifest(raw: unknown): BackupManifest {
     }
     draftIds.add(draft.id);
   }
+  const layers = (raw.bloomLayers ?? []) as unknown[];
+  for (const layer of layers) {
+    if (!validBloomLayer(layer) || !byId.has(layer.publicationId) ||
+        !layerMatchesPublication(layer,byId.get(layer.publicationId)!)) throw new Error('Invalid or orphaned Bloom layer.');
+  }
+  newBloomLayers([], layers as BloomLayer[]);
   return raw as unknown as BackupManifest;
 }
 
@@ -181,15 +195,25 @@ async function verifyTextAnchors(notes: PersonalNote[], sourceId: string, blob: 
   if (anchored.some(note => !matchesTextAnchor(text, note.anchor!))) throw new Error('A note text anchor does not match its original source.');
 }
 
+async function verifyBloomLocations(layers: BloomLayer[], sourceId: string, blob: Blob): Promise<void> {
+  const attached = layers.filter(layer => layer.publicationId === sourceId &&
+    ['text','markdown'].includes(layer.packet.source.format));
+  if (!attached.length) return;
+  const decoded = await blob.text();
+  if (attached.some(layer => !bloomTextLocationsMatch(layer.packet,decoded))) throw new Error('A Bloom layer text location does not match its source.');
+}
+
 /** Pure archive helper also used by tests; no IndexedDB interaction. */
 export async function createBackupArchive(
   publications: { metadata: Publication; source: Blob }[],
   notes: PersonalNote[],
   receipts: InkReceipt[],
   learningProgress: LearningProgress[] = [],
-  worksheetDrafts: WorksheetDraft[] = []
+  worksheetDrafts: WorksheetDraft[] = [],
+  bloomLayers: BloomLayer[] = []
 ): Promise<Blob> {
   if (publications.length > MAX_PUBLICATIONS) throw new Error('The library exceeds the backup publication limit.');
+  newBloomLayers([], bloomLayers);
   const zip = new JSZip();
   const entries: BackupPublication[] = [];
   for (const { metadata, source } of publications) {
@@ -197,15 +221,19 @@ export async function createBackupArchive(
       throw new Error('Source integrity check failed for ' + metadata.title + '. No backup was created.');
     }
     await verifyTextAnchors(notes, metadata.id, source);
+    await verifyBloomLocations(bloomLayers, metadata.id, source);
     const sourcePath = 'sources/' + metadata.id + '.bin';
     zip.file(sourcePath, new Uint8Array(await source.arrayBuffer()));
     entries.push({ metadata, sourcePath });
   }
   const manifest = validateManifest({
-    kind: BACKUP_KIND, version: BACKUP_VERSION,
-    createdAt: new Date().toISOString(), publications: entries, notes, receipts, learningProgress, worksheetDrafts
+    kind: BACKUP_KIND, version: bloomLayers.length ? 2 : 1,
+    createdAt: new Date().toISOString(), publications: entries, notes, receipts, learningProgress, worksheetDrafts,
+    ...(bloomLayers.length ? { bloomLayers } : {})
   });
-  zip.file('manifest.json', JSON.stringify(manifest, null, 2));
+  const serialized = JSON.stringify(manifest, null, 2);
+  if (new TextEncoder().encode(serialized).length > MAX_MANIFEST_BYTES) throw new Error('The backup manifest exceeds 12 MB. No archive was created.');
+  zip.file('manifest.json', serialized);
   return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 3 } });
 }
 
@@ -219,7 +247,7 @@ export async function exportShelfBackup(): Promise<Blob> {
     notes.push(...await notesFor(publication.id));
     receipts.push(...await receiptsFor(publication.id));
   }
-  return createBackupArchive(items, notes, receipts, await allLearningProgress(), await allWorksheetDrafts());
+  return createBackupArchive(items, notes, receipts, await allLearningProgress(), await allWorksheetDrafts(), await allBloomLayers());
 }
 
 /** Read and validate an archive without accessing or changing the local shelf. */
@@ -234,7 +262,7 @@ async function readVerifiedBackup(archive: Blob): Promise<{ manifest: BackupMani
   const manifestFile = zip.file('manifest.json');
   if (!manifestFile) throw new Error('This ZIP has no PaperGhost manifest.json.');
   const manifestText = await manifestFile.async('string');
-  if (manifestText.length > 12 * 1024 * 1024) throw new Error('The backup manifest is too large.');
+  if (new TextEncoder().encode(manifestText).length > MAX_MANIFEST_BYTES) throw new Error('The backup manifest is too large.');
   let raw: unknown;
   try { raw = JSON.parse(manifestText); }
   catch { throw new Error('The backup manifest is invalid JSON.'); }
@@ -248,19 +276,20 @@ async function readVerifiedBackup(archive: Blob): Promise<{ manifest: BackupMani
       throw new Error('A backed-up source failed the integrity check: ' + item.metadata.title + '. No changes were made.');
     }
     await verifyTextAnchors(manifest.notes, item.metadata.id, data);
+    await verifyBloomLocations(manifest.bloomLayers ?? [], item.metadata.id, data);
     sources.push({ publication: item.metadata, source: data });
   }
   return { manifest, sources };
 }
 
 /** Check source integrity and schema only; this does not guarantee browser storage or a future restore. */
-export async function verifyShelfBackup(archive: Blob): Promise<{ publications: number; sourceBytes: number }> {
-  const { sources } = await readVerifiedBackup(archive);
-  return { publications: sources.length, sourceBytes: sources.reduce((sum, item) => sum + item.source.size, 0) };
+export async function verifyShelfBackup(archive: Blob): Promise<{ publications: number; sourceBytes: number; bloomLayers?: number }> {
+  const { sources, manifest } = await readVerifiedBackup(archive);
+  return { publications: sources.length, sourceBytes: sources.reduce((sum, item) => sum + item.source.size, 0), ...(manifest.bloomLayers ? {bloomLayers:manifest.bloomLayers.length} : {}) };
 }
 
 /** Verify every source before a single atomic merge; local records take precedence. */
 export async function restoreShelfBackup(archive: Blob): Promise<RestoreSummary> {
   const { manifest, sources } = await readVerifiedBackup(archive);
-  return restoreSnapshot(sources, manifest.notes, manifest.receipts, manifest.learningProgress, manifest.worksheetDrafts);
+  return restoreSnapshot(sources, manifest.notes, manifest.receipts, manifest.learningProgress, manifest.worksheetDrafts, manifest.bloomLayers);
 }

@@ -1,8 +1,8 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
-import { allLearningProgress, allPublications, allWorksheetDrafts, saveWorksheetDraft, saveLearningProgress, sourceBlob } from './db';
+import { allLearningProgress, allPublications, allWorksheetDrafts, saveWorksheetDraft, saveLearningProgress, sourceBlob, notesFor, allBloomLayers } from './db';
 
-describe('GhostShelf IndexedDB legacy migration to v3', () => {
+describe('GhostShelf IndexedDB legacy migration to v4', () => {
   it('retains existing publications, sources and notes, and adds progress without resetting data', async () => {
     const legacy = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open('paperghost-local', 1);
@@ -37,6 +37,8 @@ describe('GhostShelf IndexedDB legacy migration to v3', () => {
       legacy.close();
     }
     const books = await allPublications();
+    expect((await notesFor('legacy-book'))[0].text).toBe('keep this note');
+    expect(await allBloomLayers()).toEqual([]);
     expect(books.map(book => book.id)).toContain('legacy-book');
     expect(await (await sourceBlob('legacy-book')).text()).toBe('the original book');
     const progress = {

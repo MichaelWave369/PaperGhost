@@ -1,14 +1,18 @@
 import type { InkReceipt, PersonalNote, Publication } from '../types';
 import type { LearningProgress } from './trails';
 import type { WorksheetDraft } from './worksheets';
+import type { BloomLayer } from './bloomLayers';
+import { layerMatchesPublication, newBloomLayers, requireBloomSource } from './bloomLayers';
+import type { BloomPacket } from './bloom';
 
 const DB_NAME = 'paperghost-local';
-const DB_VERSION = 3;
-type StoreName = 'publications' | 'sources' | 'notes' | 'receipts' | 'learningProgress' | 'worksheetDrafts';
+const DB_VERSION = 4;
+type StoreName = 'publications' | 'sources' | 'notes' | 'receipts' | 'learningProgress' | 'worksheetDrafts' | 'bloomLayers';
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
+    let blocked = false;
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains('publications')) db.createObjectStore('publications', { keyPath: 'id' });
@@ -24,13 +28,20 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains('learningProgress')) {
         db.createObjectStore('learningProgress', { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains('bloomLayers')) {
+        const layers = db.createObjectStore('bloomLayers', { keyPath: 'id' });
+        layers.createIndex('publicationId', 'publicationId');
+      }
       if (!db.objectStoreNames.contains('worksheetDrafts')) {
         db.createObjectStore('worksheetDrafts', { keyPath: 'id' });
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      if (blocked) { request.result.close(); return; }
+      request.result.onversionchange = () => request.result.close(); resolve(request.result);
+    };
     request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error('The PaperGhost database is blocked by another tab.'));
+    request.onblocked = () => { blocked = true; reject(new Error('The PaperGhost database is blocked by another tab. Close other PaperGhost tabs and reopen.')); };
   });
 }
 
@@ -67,17 +78,35 @@ export async function storeImport(publication: Publication, data: Blob): Promise
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(['publications', 'sources'], 'readwrite');
-      tx.objectStore('publications').put(publication);
-      tx.objectStore('sources').put({ id: publication.id, blob: data });
+      tx.objectStore('publications').add(publication);
+      tx.objectStore('sources').add({ id: publication.id, blob: data });
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error ?? new Error('Import refused; a source identity may already exist.'));
+      tx.onabort = () => reject(tx.error ?? new Error('Import aborted; no source was replaced.'));
     });
   } finally { db.close(); }
 }
 
 export async function savePublication(publication: Publication): Promise<void> {
-  await put('publications', publication);
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve,reject) => {
+      const tx = db.transaction('publications','readwrite');
+      const store = tx.objectStore('publications');
+      let failure: Error | undefined;
+      const lookup = store.get(publication.id);
+      lookup.onsuccess = () => {
+        const old = lookup.result as Publication | undefined;
+        if (!old || old.hash !== publication.hash || old.format !== publication.format || old.size !== publication.size) {
+          failure = new Error('Publication identity changed or was removed. Reading position not written.');tx.abort();return;
+        }
+        store.put(publication);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(failure ?? tx.error ?? new Error('Reading position not written.'));
+      tx.onabort = () => reject(failure ?? tx.error ?? new Error('Reading position not written.'));
+    });
+  } finally {db.close();}
 }
 
 export async function sourceBlob(id: string): Promise<Blob> {
@@ -133,16 +162,80 @@ export async function receiptsFor(publicationId: string): Promise<InkReceipt[]> 
   return receipts.filter(receipt => receipt.publicationId === publicationId).sort((a, b) => b.at.localeCompare(a.at));
 }
 
+export async function allBloomLayers(): Promise<BloomLayer[]> { return getAll<BloomLayer>('bloomLayers'); }
+export async function bloomLayersFor(publicationId: string): Promise<BloomLayer[]> {
+  return (await allBloomLayers()).filter(layer => layer.publicationId === publicationId).sort((a,b) => b.acceptedAt.localeCompare(a.acceptedAt));
+}
+
+/** The caller must explicitly accept a previously previewed packet. Original source and private notes are untouched. */
+export async function acceptBloomLayer(publication: Publication, packet: BloomPacket): Promise<'added' | 'existing'> {
+  const stable = structuredClone(packet);
+  const layer: BloomLayer = {id:stable.id, publicationId:publication.id, acceptedAt:new Date().toISOString(),packet:stable};
+  // Source IDs are immutable while present, storeImport uses add and restore refuses a different hash.
+  await requireBloomSource(layer,publication,await sourceBlob(publication.id));
+  const db = await openDatabase();
+  try {
+    return await new Promise((resolve,reject) => {
+      const tx = db.transaction(['publications','sources','bloomLayers'],'readwrite');
+      let outcome: 'added' | 'existing' = 'existing';
+      let failure: Error | undefined;
+      const store = tx.objectStore('bloomLayers');
+      const p = tx.objectStore('publications').get(publication.id);
+      p.onsuccess = () => {
+        if (!p.result || !layerMatchesPublication(layer,p.result) || p.result.size !== publication.size) {
+          failure = new Error('Publication changed before acceptance.'); tx.abort(); return;
+        }
+        const src = tx.objectStore('sources').get(publication.id);
+        src.onsuccess = () => {
+          if (!src.result?.blob || src.result.blob.size !== publication.size) {
+            failure = new Error('Publication source is unavailable.');tx.abort();return;
+          }
+          const check = store.getAll();
+          check.onsuccess = () => {
+            try {
+              if (newBloomLayers(check.result,[layer]).length) { store.add(layer); outcome = 'added'; }
+            } catch (reason) {failure = reason instanceof Error ? reason : new Error(String(reason));tx.abort();}
+          };
+        };
+      };
+      tx.oncomplete = () => resolve(outcome);
+      tx.onerror = () => reject(failure ?? tx.error ?? new Error('Transaction refused.'));
+      tx.onabort = () => reject(failure ?? tx.error ?? new Error('Acceptance aborted.'));
+    });
+  } finally {db.close();}
+}
+
+export async function removeBloomLayer(publicationId: string, layerId: string): Promise<void> {
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve,reject) => {
+      const tx = db.transaction('bloomLayers','readwrite');
+      const store = tx.objectStore('bloomLayers');
+      const check = store.get(layerId);
+      check.onsuccess = () => {if (check.result?.publicationId === publicationId) store.delete(layerId);};
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Removal aborted.'));
+    });
+  } finally {db.close();}
+}
+
 export async function deletePublication(id: string): Promise<void> {
-  const [notes, receipts] = await Promise.all([notesFor(id), receiptsFor(id)]);
   const db = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(['publications', 'sources', 'notes', 'receipts'], 'readwrite');
+      const tx = db.transaction(['publications', 'sources', 'notes', 'receipts', 'bloomLayers'], 'readwrite');
       tx.objectStore('publications').delete(id);
       tx.objectStore('sources').delete(id);
-      notes.forEach(note => tx.objectStore('notes').delete(note.id));
-      receipts.forEach(receipt => tx.objectStore('receipts').delete(receipt.id));
+      // Read and delete dependents in the same write transaction, including new layers from another tab.
+      for (const name of ['notes','receipts','bloomLayers']) {
+        const store = tx.objectStore(name);
+        const query = store.index('publicationId').openKeyCursor(IDBKeyRange.only(id));
+        query.onsuccess = () => {
+          const cursor = query.result;
+          if (cursor) {store.delete(cursor.primaryKey);cursor.continue();}
+        };
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
@@ -156,13 +249,26 @@ export async function restoreSnapshot(
   notes: PersonalNote[],
   receipts: InkReceipt[],
   learningProgress: LearningProgress[] = [],
-  worksheetDrafts: WorksheetDraft[] = []
+  worksheetDrafts: WorksheetDraft[] = [],
+  bloomLayers: BloomLayer[] = []
 ): Promise<import('./backup').RestoreSummary> {
+  // Existing same-ID sources are not replaced on restore. Verify their bytes for any restored layer.
+  if (bloomLayers.length) {
+    const current = new Map((await allPublications()).map(p => [p.id,p]));
+    const verified = new Set<string>();
+    for (const layer of bloomLayers) {
+      const publication = current.get(layer.publicationId);
+      if (publication && !verified.has(publication.id)) {
+        await requireBloomSource(layer,publication,await sourceBlob(publication.id));
+        verified.add(publication.id);
+      }
+    }
+  }
   const db = await openDatabase();
   try {
     return await new Promise((resolve, reject) => {
-      const tx = db.transaction(['publications', 'sources', 'notes', 'receipts', 'learningProgress', 'worksheetDrafts'], 'readwrite');
-      const summary = { restored: 0, skipped: 0, notes: 0, receipts: 0, learningTrails: 0, worksheets: 0 };
+      const tx = db.transaction(['publications', 'sources', 'notes', 'receipts', 'learningProgress', 'worksheetDrafts', 'bloomLayers'], 'readwrite');
+      const summary = { restored: 0, skipped: 0, notes: 0, receipts: 0, learningTrails: 0, worksheets: 0, bloomLayers: 0 };
       let failure: Error | undefined;
       const publications = tx.objectStore('publications');
       const sources = tx.objectStore('sources');
@@ -171,7 +277,7 @@ export async function restoreSnapshot(
         check.onsuccess = () => {
           const local = check.result as Publication | undefined;
           if (local) {
-            if (local.hash !== entry.publication.hash) {
+            if (local.hash !== entry.publication.hash || bloomLayers.some(layer => layer.publicationId === local.id && !layerMatchesPublication(layer,local))) {
               failure = new Error('A different local publication already has this backup ID. No changes were made.');
               tx.abort();
               return;
@@ -200,8 +306,19 @@ export async function restoreSnapshot(
       merge('receipts', receipts, 'receipts');
       merge('learningProgress', learningProgress, 'learningTrails');
       merge('worksheetDrafts', worksheetDrafts, 'worksheets');
+      if (bloomLayers.length) {
+        const store = tx.objectStore('bloomLayers');
+        const check = store.getAll();
+        check.onsuccess = () => {
+          try {
+            for (const layer of newBloomLayers(check.result,bloomLayers)) {store.add(layer);summary.bloomLayers++;}
+          } catch (reason) {
+            failure = reason instanceof Error ? reason : new Error(String(reason));tx.abort();
+          }
+        };
+      }
       tx.oncomplete = () => resolve(summary);
-      tx.onerror = () => reject(failure ?? tx.error);
+      tx.onerror = () => reject(failure ?? tx.error ?? new Error('Transaction refused.'));
       tx.onabort = () => reject(failure ?? tx.error ?? new Error('Restore aborted.'));
     });
   } finally { db.close(); }
