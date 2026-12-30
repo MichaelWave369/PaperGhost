@@ -18,6 +18,10 @@ Created from the July 4, 2026 *PaperGhost / CodexOS Master Design Spec v0.1*. Th
 
 **Important v0.1 limits:** Imported publications are stored **only in this browser's origin**; clearing site data, using private browsing, changing devices or reinstalling browsers can delete the library. IndexedDB is **not encrypted**, is not an archival backup, and browser storage limits apply. Always keep your original files. MDX is rendered as Markdown, never executed as code. PDF source pages are preserved as pages rather than reflowed. CBR, OCR, DRM circumvention, magazine authoring, actual newspaper folding and cross-device sync are not implemented.
 
+## ΦBloom369 Foundation (Rung 11)
+
+See the [ΦBloom369 roadmap](docs/PHIBLOOM369.md). New readers can start directly with an original Field Guide. The Recovery Desk can verify a selected GhostShelf ZIP's manifest and source hashes without restoring or accessing the local database. This is not a guarantee of future restoration or storage capacity. Restores now preserve existing note and receipt IDs as well as reading state, worksheets, and learning progress in a single conflict-checking transaction. A mismatched publication ID aborts the entire merge. No additional storage migration or remote service.
+
 ## Offline Readiness & Recovery Desk (Rung 10)
 
 A new **Offline check** link opens a plain-language diagnostics desk beneath GhostShelf. It runs entirely inside the user's browser without contacting a server, uploading library content or modifying storage just to display status.

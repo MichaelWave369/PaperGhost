@@ -12,9 +12,11 @@ interface OfflineReadinessDeskProps {
   busy: boolean;
   onBackup: () => void;
   onRestore: () => void;
+  onVerify: () => void;
+  verification: { message: string; failed: boolean } | null;
 }
 
-export function OfflineReadinessDesk({ publications, busy, onBackup, onRestore }: OfflineReadinessDeskProps) {
+export function OfflineReadinessDesk({ publications, busy, onBackup, onRestore, onVerify, verification }: OfflineReadinessDeskProps) {
   const [snapshot, setSnapshot] = useState<OfflineDiagnostics | null>(null);
   const [checking, setChecking] = useState(false);
   const [requesting, setRequesting] = useState(false);
@@ -130,6 +132,7 @@ export function OfflineReadinessDesk({ publications, busy, onBackup, onRestore }
           <div className="offline-desk-actions">
             <button type="button" className="primary-button" disabled={busy} onClick={onBackup}>Backup my GhostShelf ZIP</button>
             <button type="button" className="outline-button" disabled={busy} onClick={onRestore}>Restore a GhostShelf ZIP</button>
+            <button type="button" className="outline-button" disabled={busy} onClick={onVerify}>Verify a ZIP without restoring</button>
             {persistenceAvailable && snapshot?.storage === 'best-effort' ? (
               <button type="button" className="outline-button" disabled={requesting || busy}
                 onClick={() => void askForPersistence()}>
@@ -139,6 +142,7 @@ export function OfflineReadinessDesk({ publications, busy, onBackup, onRestore }
           </div>
         </div>
       </div>
+      {verification && <p className={verification.failed ? 'offline-pack-error' : 'offline-pack-message'} role={verification.failed ? 'alert' : 'status'}>{verification.message}</p>}
       {error ? <p className="offline-pack-error" role="alert">{error}</p> : null}
       {message ? <p className="offline-pack-message" role="status">{message}</p> : null}
       <details className="offline-desk-instructions">

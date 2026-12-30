@@ -150,29 +150,59 @@ export async function deletePublication(id: string): Promise<void> {
   } finally { db.close(); }
 }
 
-/** One IndexedDB transaction protects restored sources, metadata, notes and receipts as a unit. */
+/** Atomic merge: check conflicts inside the write transaction, including concurrent tabs. */
 export async function restoreSnapshot(
   entries: { publication: Publication; source: Blob }[],
   notes: PersonalNote[],
   receipts: InkReceipt[],
   learningProgress: LearningProgress[] = [],
   worksheetDrafts: WorksheetDraft[] = []
-): Promise<void> {
+): Promise<import('./backup').RestoreSummary> {
   const db = await openDatabase();
   try {
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       const tx = db.transaction(['publications', 'sources', 'notes', 'receipts', 'learningProgress', 'worksheetDrafts'], 'readwrite');
+      const summary = { restored: 0, skipped: 0, notes: 0, receipts: 0, learningTrails: 0, worksheets: 0 };
+      let failure: Error | undefined;
+      const publications = tx.objectStore('publications');
+      const sources = tx.objectStore('sources');
       for (const entry of entries) {
-        tx.objectStore('publications').put(entry.publication);
-        tx.objectStore('sources').put({ id: entry.publication.id, blob: entry.source });
+        const check = publications.get(entry.publication.id);
+        check.onsuccess = () => {
+          const local = check.result as Publication | undefined;
+          if (local) {
+            if (local.hash !== entry.publication.hash) {
+              failure = new Error('A different local publication already has this backup ID. No changes were made.');
+              tx.abort();
+              return;
+            }
+            summary.skipped++;
+          } else {
+            publications.add(entry.publication);
+            sources.add({ id: entry.publication.id, blob: entry.source });
+            summary.restored++;
+          }
+        };
       }
-      for (const note of notes) tx.objectStore('notes').put(note);
-      for (const receipt of receipts) tx.objectStore('receipts').put(receipt);
-      for (const progress of learningProgress) tx.objectStore('learningProgress').put(progress);
-      for (const draft of worksheetDrafts) tx.objectStore('worksheetDrafts').put(draft);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
+      const merge = (name: StoreName, records: { id: string }[], count: 'notes' | 'receipts' | 'learningTrails' | 'worksheets') => {
+        const store = tx.objectStore(name);
+        for (const value of records) {
+          const check = store.get(value.id);
+          check.onsuccess = () => {
+            if (check.result === undefined) {
+              store.add(value);
+              summary[count]++;
+            }
+          };
+        }
+      };
+      merge('notes', notes, 'notes');
+      merge('receipts', receipts, 'receipts');
+      merge('learningProgress', learningProgress, 'learningTrails');
+      merge('worksheetDrafts', worksheetDrafts, 'worksheets');
+      tx.oncomplete = () => resolve(summary);
+      tx.onerror = () => reject(failure ?? tx.error);
+      tx.onabort = () => reject(failure ?? tx.error ?? new Error('Restore aborted.'));
     });
   } finally { db.close(); }
 }

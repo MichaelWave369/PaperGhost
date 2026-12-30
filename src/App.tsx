@@ -3,7 +3,7 @@ import type { DragEvent } from 'react';
 import type { Publication } from './types';
 import { allPublications, deletePublication, savePublication } from './lib/db';
 import { importFile } from './lib/imports';
-import { exportShelfBackup, restoreShelfBackup } from './lib/backup';
+import { exportShelfBackup, restoreShelfBackup, verifyShelfBackup } from './lib/backup';
 import { demoFile } from './lib/demo';
 import { ORIGINAL_GUIDES, guideFile } from './lib/commons';
 import { createStarterPackZip, getGuidePackItems, PACK_FILE_NAME, planGuidePack } from './lib/guidePack';
@@ -32,8 +32,10 @@ function App() {
   const [packMessage, setPackMessage] = useState('');
   const [packError, setPackError] = useState('');
   const [ready, setReady] = useState(false);
+  const [verification, setVerification] = useState<{ message: string; failed: boolean } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const backupInput = useRef<HTMLInputElement>(null);
+  const verifyInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -108,6 +110,21 @@ function App() {
     } finally {
       setBusy(false);
       if (backupInput.current) backupInput.current.value = '';
+    }
+  };
+
+  const verifyBackup = async (file?: File) => {
+    if (!file || busy) return;
+    setBusy(true);
+    setVerification(null);
+    try {
+      const review = await verifyShelfBackup(file);
+      setVerification({ message: 'Backup checks passed: ' + review.publications + ' sources, ' + friendlyBytes(review.sourceBytes) + '. No records restored or changed. Storage capacity and actual restoration remain untested.', failed: false });
+    } catch (reason) {
+      setVerification({ message: 'Backup verification failed: ' + String(reason), failed: true });
+    } finally {
+      setBusy(false);
+      if (verifyInput.current) verifyInput.current.value = '';
     }
   };
 
@@ -269,7 +286,7 @@ function App() {
                 <div className="shelf-tools"><label className="search-label" htmlFor="shelf-search">Search collection</label><input id="shelf-search" type="search" placeholder="Search your shelf…" value={query} onChange={event => setQuery(event.target.value)}/><button className="outline-button small" disabled={busy} onClick={() => void downloadBackup()} title="Save your entire local library, including source files and private notes">Backup ZIP</button><button className="outline-button small" disabled={busy} onClick={() => backupInput.current?.click()} title="Restore a PaperGhost GhostShelf backup">Restore ZIP</button><button className="outline-button small" disabled={busy} onClick={() => fileInput.current?.click()}>+ Import</button></div>
               </div>
               <p className="backup-guidance">Your browser is not a permanent vault. Use <strong>Backup ZIP</strong> to keep a portable copy of originals, notes, and receipts. Backups are not encrypted.</p>
-              <div className="shelf-stats"><span>{publications.length} PUBLICATIONS</span><span>{friendlyBytes(totalSize)} STORED LOCALLY</span><span>NO CLOUD REQUIRED</span></div>
+              <div className="shelf-stats"><span>{publications.length} {publications.length === 1 ? 'PUBLICATION' : 'PUBLICATIONS'}</span><span>{friendlyBytes(totalSize)} STORED LOCALLY</span><span>NO CLOUD REQUIRED</span></div>
               {error ? <div className="message error" role="alert">{error}<button type="button" onClick={() => setError('')} aria-label="Dismiss error">×</button></div> : null}
               {notice ? <div className="message notice" role="status">{notice}<button type="button" onClick={() => setNotice('')} aria-label="Dismiss notice">×</button></div> : null}
               {!ready ? <p className="loading">Opening GhostShelf…</p> : null}
@@ -277,8 +294,8 @@ function App() {
                 <div className="empty-shelf">
                   <GhostMark size={72}/>
                   <h3>Every great library starts with a first page.</h3>
-                  <p>Your shelf is empty. Import a file from your device or open our little Pressroom demo issue.</p>
-                  <div className="empty-actions"><button className="primary-button" onClick={() => fileInput.current?.click()}>Bring your own paper</button><button className="outline-button" onClick={() => void importFiles([demoFile()])}>Read Issue Zero</button></div>
+                  <p>Start with a free original guide, bring your own book, or explore our little Pressroom demo issue.</p>
+                  <div className="empty-actions"><button className="primary-button" disabled={busy} onClick={() => void openFieldGuide(ORIGINAL_GUIDES[0])}>Start with a Field Guide</button><button className="outline-button" disabled={busy} onClick={() => fileInput.current?.click()}>Bring your own paper</button><button className="outline-button" onClick={() => void importFiles([demoFile()])}>Read Issue Zero</button></div>
                   <small>Supports PDF, EPUB, CBZ, MD / MDX, TXT, JPG, PNG and WebP. 100 MB limit per file.</small>
                 </div>
               ) : null}
@@ -303,6 +320,8 @@ function App() {
               busy={busy}
               onBackup={() => void downloadBackup()}
               onRestore={() => backupInput.current?.click()}
+              onVerify={() => verifyInput.current?.click()}
+              verification={verification}
             />
             <CommonsLibrary
               publications={publications}
@@ -326,6 +345,7 @@ function App() {
           </main>
           <footer className="site-footer"><span>✳ ENTER THE FIELD · PAPERGHOST</span><span>PAPER IS MEMORY. PRESENCE IS REAL.</span><span>MIT OPEN SOURCE · 2026</span></footer>
           {dragging ? <div className="drop-overlay" aria-hidden="true">RELEASE TO ADD TO GHOSTSHELF</div> : null}
+          <input ref={verifyInput} className="visually-hidden" type="file" accept=".zip,application/zip" aria-label="Verify GhostShelf ZIP without restoring" onChange={event => void verifyBackup(event.target.files?.[0])} />
           <input ref={backupInput} className="visually-hidden" type="file" accept=".zip,application/zip" aria-label="Restore GhostShelf ZIP backup" onChange={event => void importBackup(event.target.files?.[0])} />
           <input ref={fileInput} className="visually-hidden" aria-label="Import publication files" type="file" multiple accept=".pdf,.epub,.cbz,.md,.mdx,.markdown,.txt,.jpg,.jpeg,.png,.webp,.gif,.avif" onChange={event => void importFiles(Array.from(event.target.files || []))} />
         </>

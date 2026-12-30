@@ -554,3 +554,11 @@ h1 em { color: #d8bf84; font-weight: 400; }
   .offline-desk-heading { flex-wrap: wrap; }
   .offline-desk-details { grid-template-columns: 1fr; gap: 22px; }
 }
+
+/* R11: high-contrast actions on the parchment recovery surface. */
+.offline-desk .outline-button, .empty-shelf .outline-button {
+  color: #14263f; border-color: #786b54;
+}
+.offline-desk .outline-button:hover:not(:disabled), .empty-shelf .outline-button:hover:not(:disabled) {
+  background: #e4d8c0;
+}
