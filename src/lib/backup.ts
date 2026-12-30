@@ -45,6 +45,7 @@ export interface RestoreSummary {
   worksheets: number;
   bloomLayers: number;
   witnessLayers: number;
+  branchLayers: number;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -117,8 +118,8 @@ function validLearningProgress(value: unknown): value is LearningProgress {
 
 /** Only accept the versioned schema we actually produce. No executable content is restored. */
 export function validateManifest(raw: unknown): BackupManifest {
-  if (!record(raw) || raw.kind !== BACKUP_KIND || (raw.version !== 1 && raw.version !== 2 && raw.version !== 3) || !string(raw.createdAt)) {
-    throw new Error('This is not a supported PaperGhost GhostShelf v1/v2/v3 backup.');
+  if (!record(raw) || raw.kind !== BACKUP_KIND || (raw.version !== 1 && raw.version !== 2 && raw.version !== 3 && raw.version !== 4) || !string(raw.createdAt)) {
+    throw new Error('This is not a supported PaperGhost GhostShelf v1/v2/v3/v4 backup.');
   }
   if ((raw.version === 1 && raw.bloomLayers !== undefined) ||
       (raw.version !== 1 && (!Array.isArray(raw.bloomLayers) || !raw.bloomLayers.length || raw.bloomLayers.length > MAX_BLOOM_LAYERS))) {
@@ -182,7 +183,9 @@ export function validateManifest(raw: unknown): BackupManifest {
   }
   newBloomLayers([], layers as BloomLayer[]);
   const witnesses = (layers as BloomLayer[]).some(l=>!!l.witnesses?.length);
-  if ((raw.version===3)!==witnesses) throw new Error('Witness history requires the v3 backup schema.');
+  const branches=(layers as BloomLayer[]).some(l=>!!l.branches?.length);
+  if ((raw.version===4)!==branches) throw new Error('Hypothesis branches require the v4 backup schema.');
+  if (!branches && (raw.version===3)!==witnesses) throw new Error('Witness history requires the v3 backup schema.');
   return raw as unknown as BackupManifest;
 }
 
@@ -230,7 +233,7 @@ export async function createBackupArchive(
     entries.push({ metadata, sourcePath });
   }
   const manifest = validateManifest({
-    kind: BACKUP_KIND, version: bloomLayers.some(l=>l.witnesses?.length) ? 3 : bloomLayers.length ? 2 : 1,
+    kind: BACKUP_KIND, version: bloomLayers.some(l=>l.branches?.length) ? 4 : bloomLayers.some(l=>l.witnesses?.length) ? 3 : bloomLayers.length ? 2 : 1,
     createdAt: new Date().toISOString(), publications: entries, notes, receipts, learningProgress, worksheetDrafts,
     ...(bloomLayers.length ? { bloomLayers } : {})
   });

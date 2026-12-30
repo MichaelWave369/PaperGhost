@@ -1,0 +1,91 @@
+import 'fake-indexeddb/auto';
+import { describe,it,expect } from 'vitest';
+import JSZip from 'jszip';
+import { sha256,createBackupArchive,restoreShelfBackup,verifyShelfBackup } from './backup';
+import { BLOOM_SCHEMA,bloomMarkdown } from './bloom';
+import type { BloomLayer } from './bloomLayers';
+import { mergeBloomLayers } from './bloomLayers';
+import { makeBranch,searchDiscovery,conceptConnections,MAX_BRANCHES,MAX_DISCOVERY_RESULTS } from './discovery';
+import { makeWitnessReview } from './witness';
+import { storeImport,acceptBloomLayer,appendWitnessReview,appendHypothesisBranch,bloomLayersFor,allPublications,removeBloomLayer } from './db';
+import type { Publication } from '../types';
+
+async function fixture() {
+  const source=new Blob(['Public discovery fixture']);
+  const metadata:Publication={id:crypto.randomUUID(),title:'Public fixture',fileName:'fixture.txt',format:'text',size:source.size,hash:await sha256(source),importedAt:'2026-12-30',updatedAt:'2026-12-30',page:1,skin:'book'};
+  const id=crypto.randomUUID(), c=crypto.randomUUID(),at=new Date().toISOString();
+  const layer:BloomLayer={id,publicationId:metadata.id,acceptedAt:at,packet:{schema:BLOOM_SCHEMA,id,createdAt:at,source:{sha256:metadata.hash,format:'text'},contributor:'Fixture participant',rights:'recipient-review-only',contributions:[{id:c,anchor:{kind:'text-location',sourceSha256:metadata.hash,start:0,end:1},text:'Resonance is a proposed connection.'}]}};
+  return {source,metadata,layer,c};
+}
+const branch=(id:string)=>makeBranch(id,'Resonance','Learning','Possible correspondence','A proposed effect','Look for counterexamples');
+describe('R16 local discovery and independent branches',()=>{
+  it('searches only supplied current-publication records, caps output and does not scan sources',async()=>{
+    const a=await fixture(), b=await fixture();
+    const witness=makeWitnessReview(a.c,'Reviewer','Unknown','Challenged','Resonance needs evidence.');
+    const one={...a.layer,witnesses:[witness],branches:[branch(a.c)]};
+    const notes=[{id:crypto.randomUUID(),publicationId:a.metadata.id,text:'Resonance local note',createdAt:'today'},{id:crypto.randomUUID(),publicationId:b.metadata.id,text:'Resonance secret other source',createdAt:'today'}];
+    const result=searchDiscovery(a.metadata.id,' RESONANCE ',notes,[one,b.layer]);
+    expect(result.hits.map(h=>h.kind)).toEqual(['Personal note','Contribution','Witness','Hypothesis']);
+    expect(JSON.stringify(result)).not.toContain('secret other source');
+    expect(searchDiscovery(a.metadata.id,'Public discovery fixture',notes,[one]).hits).toEqual([]);
+    expect(searchDiscovery(a.metadata.id,'',notes,[one]).hits).toEqual([]);
+    const many=Array.from({length:MAX_DISCOVERY_RESULTS+1},()=>({...notes[0],id:crypto.randomUUID(),text:'Resonance '+ 'x'.repeat(300)}));
+    const bounded=searchDiscovery(a.metadata.id,'resonance',many,[]);
+    expect(bounded.hits).toHaveLength(MAX_DISCOVERY_RESULTS);
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.hits.every(h=>h.excerpt.length<=182)).toBe(true);
+  });
+  it('connects explicit normalized concept labels without collapsing competing branches',async()=>{
+    const a=await fixture(),b=await fixture();
+    const x=branch(a.c), y=makeBranch(a.c,'RESONANCE','Observation','Another link','Opposing hypothesis','Check for null result');
+    const z=branch(b.c);
+    const concepts=conceptConnections(a.metadata.id,[{...a.layer,branches:[x,y]},{...b.layer,branches:[z]}]);
+    expect(concepts.find(c=>c.concept==='Resonance')?.branchIds).toEqual([x.id,y.id]);
+    expect(concepts.flatMap(c=>c.branchIds)).not.toContain(z.id);
+    expect(()=>makeBranch(a.c,'Resonance','ＲＥＳＯＮＡＮＣＥ','duplicate','hypothesis','check')).toThrow('different concepts');
+    expect(()=>makeBranch(a.c,'a','b','relationship','hypothesis','')).toThrow('disconfirming');
+  });
+  it('appends independent branches concurrently, preserves witness/packet, recovers v4 and excludes branches from exports',async()=>{
+    const {source,metadata,layer,c}=await fixture();
+    await storeImport(metadata,source);await acceptBloomLayer(metadata,layer.packet);
+    const w=makeWitnessReview(c,'R','Proposed','Needs evidence','Original dissent');
+    const a=branch(c), b=makeBranch(c,'Resonance','Evidence','Alternative','Opposite effect','Find evidence of independence');
+    await Promise.all([appendHypothesisBranch(metadata.id,layer.id,a),appendWitnessReview(metadata.id,layer.id,w),appendHypothesisBranch(metadata.id,layer.id,b)]);
+    await appendHypothesisBranch(metadata.id,layer.id,a);
+    const [stored]=await bloomLayersFor(metadata.id);
+    expect(stored.witnesses).toEqual([w]);expect(stored.branches).toEqual(expect.arrayContaining([a,b]));expect(stored.branches).toHaveLength(2);
+    expect(stored.packet).toEqual(layer.packet);
+    expect(bloomMarkdown(stored.packet)).not.toContain(a.disconfirmingCheck);
+    const c2=branch(c);
+    const archive=await createBackupArchive([{metadata,source}],[],[],[],[],[{...stored,branches:[c2]}]);
+    const zip=await JSZip.loadAsync(archive);
+    const raw=JSON.parse(await zip.file('manifest.json')!.async('string'));
+    expect(raw.version).toBe(4);
+    expect(await restoreShelfBackup(archive)).toMatchObject({branchLayers:1,witnessLayers:0,restored:0});
+    expect(await restoreShelfBackup(archive)).toMatchObject({branchLayers:0});
+    expect((await bloomLayersFor(metadata.id))[0].branches).toEqual([...stored.branches!,c2]);
+    raw.version=3;zip.file('manifest.json',JSON.stringify(raw));
+    await expect(verifyShelfBackup(await zip.generateAsync({type:'blob'}))).rejects.toThrow('v4');
+    await removeBloomLayer(metadata.id,layer.id);
+    expect(await bloomLayersFor(metadata.id)).toEqual([]);
+  });
+  it('rejects orphan, unsafe extra fields, collision and over-limit histories without changes',async()=>{
+    const {source,metadata,layer,c}=await fixture();
+    await storeImport(metadata,source);await acceptBloomLayer(metadata,layer.packet);
+    const a=branch(c);
+    await expect(appendHypothesisBranch(metadata.id,layer.id,{...a,contributionId:crypto.randomUUID()})).rejects.toThrow('Invalid');
+    await expect(appendHypothesisBranch(metadata.id,layer.id,{...a,verified:true} as typeof a)).rejects.toThrow('Invalid');
+    await appendHypothesisBranch(metadata.id,layer.id,a);
+    const [stored]=await bloomLayersFor(metadata.id);
+    await expect(appendHypothesisBranch(metadata.id,layer.id,{...a,hypothesis:'changed'})).rejects.toThrow('Conflicting');
+    const other=await fixture();
+    const archive=await createBackupArchive([{metadata,source},{metadata:other.metadata,source:other.source}],[],[],[],[],[{...stored,branches:[{...a,hypothesis:'change'}]}]);
+    await expect(restoreShelfBackup(archive)).rejects.toThrow('Conflicting');
+    expect((await allPublications()).find(p=>p.id===other.metadata.id)).toBeUndefined();
+    expect(await bloomLayersFor(metadata.id)).toEqual([stored]);
+    const many=Array.from({length:MAX_BRANCHES},()=>branch(c));
+    expect(()=>mergeBloomLayers([{...stored,branches:many}],[stored])).toThrow('limit');
+    expect(()=>mergeBloomLayers([],[{...stored,branches:[{...a,id:layer.id}]}])).toThrow('Invalid');
+    expect(()=>mergeBloomLayers([stored],[{...other.layer,branches:[{...a,contributionId:other.c}]}])).toThrow('Conflicting');
+  });
+});

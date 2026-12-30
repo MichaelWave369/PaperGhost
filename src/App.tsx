@@ -104,7 +104,7 @@ function App() {
       window.dispatchEvent(new Event('paperghost:restore'));
       setNotice('Restored ' + summary.restored + ' publications; ' + summary.skipped +
         ' already on this shelf. Notes, InkLedger receipts, ' + summary.learningTrails +
-        ' new learning trails, ' + summary.worksheets + ' new worksheets and ' + summary.bloomLayers + ' new Bloom layers, ' + summary.witnessLayers + ' existing layers with new witness history were included.');
+        ' new learning trails, ' + summary.worksheets + ' new worksheets and ' + summary.bloomLayers + ' new Bloom layers, ' + summary.witnessLayers + ' layers with new witness history, ' + summary.branchLayers + ' layers with new hypothesis branches were included.');
     } catch (reason) {
       setError('Could not restore GhostShelf: ' + String(reason));
     } finally {
