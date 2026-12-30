@@ -44,6 +44,7 @@ export interface RestoreSummary {
   learningTrails: number;
   worksheets: number;
   bloomLayers: number;
+  witnessLayers: number;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -116,11 +117,11 @@ function validLearningProgress(value: unknown): value is LearningProgress {
 
 /** Only accept the versioned schema we actually produce. No executable content is restored. */
 export function validateManifest(raw: unknown): BackupManifest {
-  if (!record(raw) || raw.kind !== BACKUP_KIND || (raw.version !== 1 && raw.version !== 2) || !string(raw.createdAt)) {
-    throw new Error('This is not a supported PaperGhost GhostShelf v1/v2 backup.');
+  if (!record(raw) || raw.kind !== BACKUP_KIND || (raw.version !== 1 && raw.version !== 2 && raw.version !== 3) || !string(raw.createdAt)) {
+    throw new Error('This is not a supported PaperGhost GhostShelf v1/v2/v3 backup.');
   }
   if ((raw.version === 1 && raw.bloomLayers !== undefined) ||
-      (raw.version === 2 && (!Array.isArray(raw.bloomLayers) || !raw.bloomLayers.length || raw.bloomLayers.length > MAX_BLOOM_LAYERS))) {
+      (raw.version !== 1 && (!Array.isArray(raw.bloomLayers) || !raw.bloomLayers.length || raw.bloomLayers.length > MAX_BLOOM_LAYERS))) {
     throw new Error('Unsupported or invalid Bloom layer extension.');
   }
   if (!Array.isArray(raw.publications) || raw.publications.length > MAX_PUBLICATIONS ||
@@ -180,6 +181,8 @@ export function validateManifest(raw: unknown): BackupManifest {
         !layerMatchesPublication(layer,byId.get(layer.publicationId)!)) throw new Error('Invalid or orphaned Bloom layer.');
   }
   newBloomLayers([], layers as BloomLayer[]);
+  const witnesses = (layers as BloomLayer[]).some(l=>!!l.witnesses?.length);
+  if ((raw.version===3)!==witnesses) throw new Error('Witness history requires the v3 backup schema.');
   return raw as unknown as BackupManifest;
 }
 
@@ -227,7 +230,7 @@ export async function createBackupArchive(
     entries.push({ metadata, sourcePath });
   }
   const manifest = validateManifest({
-    kind: BACKUP_KIND, version: bloomLayers.length ? 2 : 1,
+    kind: BACKUP_KIND, version: bloomLayers.some(l=>l.witnesses?.length) ? 3 : bloomLayers.length ? 2 : 1,
     createdAt: new Date().toISOString(), publications: entries, notes, receipts, learningProgress, worksheetDrafts,
     ...(bloomLayers.length ? { bloomLayers } : {})
   });

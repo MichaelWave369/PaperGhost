@@ -124,3 +124,68 @@ describe('R14 separately attributed durable Bloom layers',()=>{
     await expect(verifyShelfBackup(await zip.generateAsync({type:'blob'}))).rejects.toThrow('text location');
   });
 });
+
+describe('R15 GhostWitness local, append-only evidence assessments',()=>{
+  it('retains disagreements, keeps the original packet unchanged and merges v3 restores without overwrite',async()=>{
+    const {source,metadata,packet}=await fixture();
+    await storeImport(metadata,source);
+    await acceptBloomLayer(metadata,packet);
+    const {appendWitnessReview}=await import('./db');
+    const {makeWitnessReview}=await import('./witness');
+    const a=makeWitnessReview(packet.contributions[0].id,'Review A','Documented','Reviewed','Reported source, not independently checked.');
+    const b=makeWitnessReview(packet.contributions[0].id,'Review B','Unknown','Challenged','The cited source does not establish this claim.');
+    await Promise.all([appendWitnessReview(metadata.id,packet.id,a),appendWitnessReview(metadata.id,packet.id,b)]);
+    await appendWitnessReview(metadata.id,packet.id,a);
+    const [layer]=await bloomLayersFor(metadata.id);
+    expect(layer.packet).toEqual(packet);
+    expect(layer.witnesses).toHaveLength(2);
+    expect(layer.witnesses).toEqual(expect.arrayContaining([a,b]));
+    expect(await acceptBloomLayer(metadata,packet)).toBe('existing');
+    const c=makeWitnessReview(packet.contributions[0].id,'Review C','Simulated','Needs evidence','A simulation is not field evidence.');
+    const archive=await createBackupArchive([{metadata,source}],[],[],[],[],[{...layer,witnesses:[c]}]);
+    const manifest=JSON.parse(await (await JSZip.loadAsync(archive)).file('manifest.json')!.async('string'));
+    expect(manifest.version).toBe(3);
+    expect(await restoreShelfBackup(archive)).toMatchObject({restored:0,bloomLayers:0,witnessLayers:1});
+    expect(await restoreShelfBackup(archive)).toMatchObject({witnessLayers:0});
+    expect((await bloomLayersFor(metadata.id))[0].witnesses).toEqual([...layer.witnesses!,c]);
+    expect((await bloomLayersFor(metadata.id))[0].packet).toEqual(packet);
+    const exported=JSON.parse(await (await JSZip.loadAsync(await exportShelfBackup())).file('manifest.json')!.async('string'));
+    expect(exported.bloomLayers.find((l:BloomLayer)=>l.id===layer.id).witnesses).toHaveLength(3);
+    await removeBloomLayer(metadata.id,packet.id);
+    expect(await bloomLayersFor(metadata.id)).toEqual([]);
+  });
+  it('refuses fabricated review shape, orphaned references, and changed review identity',async()=>{
+    const {source,metadata,packet}=await fixture();
+    const {appendWitnessReview}=await import('./db');
+    const {makeWitnessReview}=await import('./witness');
+    await storeImport(metadata,source);await acceptBloomLayer(metadata,packet);
+    const a=makeWitnessReview(packet.contributions[0].id,'Reviewer','Proposed','Needs evidence','No observation yet.');
+    await expect(appendWitnessReview(metadata.id,packet.id,{...a,contributionId:crypto.randomUUID()})).rejects.toThrow('Invalid');
+    await expect(appendWitnessReview(metadata.id,packet.id,{...a,verified:true} as typeof a)).rejects.toThrow('Invalid');
+    await appendWitnessReview(metadata.id,packet.id,a);
+    await expect(appendWitnessReview(metadata.id,packet.id,{...a,state:'Challenged'})).rejects.toThrow('Conflicting');
+    const [layer]=await bloomLayersFor(metadata.id);
+    expect(layer.witnesses).toEqual([a]);
+    const other=await fixture();
+    const archive=await createBackupArchive([{metadata,source},{metadata:other.metadata,source:other.source}],[],[],[],[],[{...layer,witnesses:[{...a,rationale:'Altered dissent'}]}]);
+    await expect(restoreShelfBackup(archive)).rejects.toThrow('Conflicting witness');
+    expect((await allPublications()).find(p=>p.id===other.metadata.id)).toBeUndefined();
+    expect((await bloomLayersFor(metadata.id))[0].witnesses).toEqual([a]);
+    const zip=await JSZip.loadAsync(await createBackupArchive([{metadata,source}],[],[],[],[],[layer]));
+    const raw=JSON.parse(await zip.file('manifest.json')!.async('string'));
+    raw.version=2;zip.file('manifest.json',JSON.stringify(raw));
+    await expect(verifyShelfBackup(await zip.generateAsync({type:'blob'}))).rejects.toThrow('v3');
+  });
+  it('refuses cross-layer witness identities and oversized history',async()=>{
+    const {layer,packet}=await fixture();
+    const second=await fixture();
+    const {makeWitnessReview,MAX_WITNESSES}=await import('./witness');
+    const {mergeBloomLayers}=await import('./bloomLayers');
+    const a=makeWitnessReview(packet.contributions[0].id,'R','Observed','Reviewed','Self-reported observation.');
+    const first={...layer,witnesses:[a]};
+    expect(()=>mergeBloomLayers([first],[{...second.layer,witnesses:[{...a,contributionId:second.packet.contributions[0].id}]}])).toThrow('Conflicting');
+    const many=Array.from({length:MAX_WITNESSES},()=>makeWitnessReview(packet.contributions[0].id,'R','Unknown','Challenged','Uncertain.'));
+    expect(()=>mergeBloomLayers([{...layer,witnesses:many}],[first])).toThrow('limit');
+    expect(()=>mergeBloomLayers([], [{...layer,witnesses:[{...a,id:packet.id}]}])).toThrow('Invalid');
+  });
+});

@@ -2,11 +2,13 @@ import type { InkReceipt, PersonalNote, Publication } from '../types';
 import type { LearningProgress } from './trails';
 import type { WorksheetDraft } from './worksheets';
 import type { BloomLayer } from './bloomLayers';
-import { layerMatchesPublication, newBloomLayers, requireBloomSource } from './bloomLayers';
+import { layerMatchesPublication, mergeBloomLayers, newBloomLayers, requireBloomSource } from './bloomLayers';
 import type { BloomPacket } from './bloom';
+import type { WitnessReview } from './witness';
+import { validWitnessReview } from './witness';
 
 const DB_NAME = 'paperghost-local';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 type StoreName = 'publications' | 'sources' | 'notes' | 'receipts' | 'learningProgress' | 'worksheetDrafts' | 'bloomLayers';
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -205,6 +207,31 @@ export async function acceptBloomLayer(publication: Publication, packet: BloomPa
   } finally {db.close();}
 }
 
+/** Append only; the original packet and all previous review records are retained. */
+export async function appendWitnessReview(publicationId: string, layerId: string, witness: WitnessReview): Promise<void> {
+  const stable = structuredClone(witness);
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve,reject)=>{
+      const tx = db.transaction('bloomLayers','readwrite');
+      const store = tx.objectStore('bloomLayers');
+      let failure: Error | undefined;
+      const read = store.getAll();
+      read.onsuccess = () => {
+        try {
+          const layer = (read.result as BloomLayer[]).find(l=>l.id===layerId && l.publicationId===publicationId);
+          if (!layer || !validWitnessReview(stable,layer.packet.contributions.map(c=>c.id))) throw new Error('Invalid witness or unavailable contribution.');
+          const merged = mergeBloomLayers(read.result,[{...layer,witnesses:[stable]}]);
+          for (const update of merged.updates) store.put(update);
+        } catch (reason) {failure=reason instanceof Error?reason:new Error(String(reason));tx.abort();}
+      };
+      tx.oncomplete=()=>resolve();
+      tx.onerror=()=>reject(failure??tx.error??new Error('Witness refused.'));
+      tx.onabort=()=>reject(failure??tx.error??new Error('Witness refused.'));
+    });
+  } finally {db.close();}
+}
+
 export async function removeBloomLayer(publicationId: string, layerId: string): Promise<void> {
   const db = await openDatabase();
   try {
@@ -268,7 +295,7 @@ export async function restoreSnapshot(
   try {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(['publications', 'sources', 'notes', 'receipts', 'learningProgress', 'worksheetDrafts', 'bloomLayers'], 'readwrite');
-      const summary = { restored: 0, skipped: 0, notes: 0, receipts: 0, learningTrails: 0, worksheets: 0, bloomLayers: 0 };
+      const summary = { restored: 0, skipped: 0, notes: 0, receipts: 0, learningTrails: 0, worksheets: 0, bloomLayers: 0, witnessLayers: 0 };
       let failure: Error | undefined;
       const publications = tx.objectStore('publications');
       const sources = tx.objectStore('sources');
@@ -311,7 +338,9 @@ export async function restoreSnapshot(
         const check = store.getAll();
         check.onsuccess = () => {
           try {
-            for (const layer of newBloomLayers(check.result,bloomLayers)) {store.add(layer);summary.bloomLayers++;}
+            const merged = mergeBloomLayers(check.result,bloomLayers);
+            for (const layer of merged.adds) {store.add(layer);summary.bloomLayers++;}
+            for (const layer of merged.updates) {store.put(layer);summary.witnessLayers++;}
           } catch (reason) {
             failure = reason instanceof Error ? reason : new Error(String(reason));tx.abort();
           }
