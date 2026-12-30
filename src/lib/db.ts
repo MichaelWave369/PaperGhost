@@ -6,9 +6,11 @@ import { layerMatchesPublication, mergeBloomLayers, newBloomLayers, requireBloom
 import type { BloomPacket } from './bloom';
 import type { WitnessReview } from './witness';
 import { validWitnessReview } from './witness';
+import { validBranch } from './discovery';
+import type { HypothesisBranch } from './discovery';
 
 const DB_NAME = 'paperghost-local';
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 type StoreName = 'publications' | 'sources' | 'notes' | 'receipts' | 'learningProgress' | 'worksheetDrafts' | 'bloomLayers';
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -208,8 +210,14 @@ export async function acceptBloomLayer(publication: Publication, packet: BloomPa
 }
 
 /** Append only; the original packet and all previous review records are retained. */
-export async function appendWitnessReview(publicationId: string, layerId: string, witness: WitnessReview): Promise<void> {
-  const stable = structuredClone(witness);
+export function appendWitnessReview(publicationId: string, layerId: string, witness: WitnessReview): Promise<void> {
+  return appendLayerRecord(publicationId,layerId,'witness',witness);
+}
+export function appendHypothesisBranch(publicationId:string,layerId:string,branch:HypothesisBranch): Promise<void> {
+  return appendLayerRecord(publicationId,layerId,'branch',branch);
+}
+async function appendLayerRecord(publicationId:string,layerId:string,kind:'witness'|'branch',record:WitnessReview|HypothesisBranch): Promise<void> {
+  const stable=structuredClone(record);
   const db = await openDatabase();
   try {
     await new Promise<void>((resolve,reject)=>{
@@ -220,8 +228,13 @@ export async function appendWitnessReview(publicationId: string, layerId: string
       read.onsuccess = () => {
         try {
           const layer = (read.result as BloomLayer[]).find(l=>l.id===layerId && l.publicationId===publicationId);
-          if (!layer || !validWitnessReview(stable,layer.packet.contributions.map(c=>c.id))) throw new Error('Invalid witness or unavailable contribution.');
-          const merged = mergeBloomLayers(read.result,[{...layer,witnesses:[stable]}]);
+          if (!layer) throw new Error('Unavailable contribution layer.');
+          const ids=layer.packet.contributions.map(c=>c.id);
+          let incoming:BloomLayer;
+          if (kind==='witness' && validWitnessReview(stable,ids)) incoming={...layer,witnesses:[stable]};
+          else if (kind==='branch' && validBranch(stable,ids)) incoming={...layer,branches:[stable]};
+          else throw new Error('Invalid witness or hypothesis branch.');
+          const merged = mergeBloomLayers(read.result,[incoming]);
           for (const update of merged.updates) store.put(update);
         } catch (reason) {failure=reason instanceof Error?reason:new Error(String(reason));tx.abort();}
       };
@@ -295,7 +308,7 @@ export async function restoreSnapshot(
   try {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(['publications', 'sources', 'notes', 'receipts', 'learningProgress', 'worksheetDrafts', 'bloomLayers'], 'readwrite');
-      const summary = { restored: 0, skipped: 0, notes: 0, receipts: 0, learningTrails: 0, worksheets: 0, bloomLayers: 0, witnessLayers: 0 };
+      const summary = { restored: 0, skipped: 0, notes: 0, receipts: 0, learningTrails: 0, worksheets: 0, bloomLayers: 0, witnessLayers: 0, branchLayers: 0 };
       let failure: Error | undefined;
       const publications = tx.objectStore('publications');
       const sources = tx.objectStore('sources');
@@ -340,7 +353,12 @@ export async function restoreSnapshot(
           try {
             const merged = mergeBloomLayers(check.result,bloomLayers);
             for (const layer of merged.adds) {store.add(layer);summary.bloomLayers++;}
-            for (const layer of merged.updates) {store.put(layer);summary.witnessLayers++;}
+            for (const layer of merged.updates) {
+              const previous=(check.result as BloomLayer[]).find(l=>l.id===layer.id)!;
+              store.put(layer);
+              if ((layer.witnesses?.length??0)>(previous.witnesses?.length??0)) summary.witnessLayers++;
+              if ((layer.branches?.length??0)>(previous.branches?.length??0)) summary.branchLayers++;
+            }
           } catch (reason) {
             failure = reason instanceof Error ? reason : new Error(String(reason));tx.abort();
           }

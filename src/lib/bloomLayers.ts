@@ -5,6 +5,8 @@ import { matchesTextAnchor } from './anchors';
 import { sha256 } from './backup';
 import { MAX_WITNESSES, validWitnessReview } from './witness';
 import type { WitnessReview } from './witness';
+import { MAX_BRANCHES, validBranch } from './discovery';
+import type { HypothesisBranch } from './discovery';
 
 export const MAX_BLOOM_LAYERS = 48;
 export interface BloomLayer {
@@ -13,19 +15,22 @@ export interface BloomLayer {
   acceptedAt: string;
   packet: BloomPacket;
   witnesses?: WitnessReview[];
+  branches?: HypothesisBranch[];
 }
 export function validBloomLayer(value: unknown): value is BloomLayer {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
-  const keys = ['id','publicationId','acceptedAt','packet',...(Object.hasOwn(v,'witnesses')?['witnesses']:[])];
+  const keys = ['id','publicationId','acceptedAt','packet',...(Object.hasOwn(v,'witnesses')?['witnesses']:[]),...(Object.hasOwn(v,'branches')?['branches']:[])];
   return Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v,k)) &&
     validateBloomPacket(v.packet) && v.id === v.packet.id &&
     typeof v.publicationId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v.publicationId) &&
     typeof v.acceptedAt === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v.acceptedAt) &&
     Number.isFinite(Date.parse(v.acceptedAt)) && new Date(v.acceptedAt).toISOString() === v.acceptedAt &&
     (!Object.hasOwn(v,'witnesses') || (Array.isArray(v.witnesses) && v.witnesses.length > 0 && v.witnesses.length <= MAX_WITNESSES &&
-      v.witnesses.every(w => validWitnessReview(w,(v.packet as BloomPacket).contributions.map(c=>c.id))) &&
-      new Set([v.id,...(v.packet as BloomPacket).contributions.map(c=>c.id),...v.witnesses.map(w=>w.id)]).size === 1+(v.packet as BloomPacket).contributions.length+v.witnesses.length));
+      v.witnesses.every(w => validWitnessReview(w,(v.packet as BloomPacket).contributions.map(c=>c.id))))) &&
+    (!Object.hasOwn(v,'branches') || (Array.isArray(v.branches) && v.branches.length > 0 && v.branches.length <= MAX_BRANCHES &&
+      v.branches.every(b=>validBranch(b,(v.packet as BloomPacket).contributions.map(c=>c.id))))) &&
+    new Set(identities(v as unknown as BloomLayer)).size===identities(v as unknown as BloomLayer).length;
 }
 export function layerMatchesPublication(layer: BloomLayer, publication: Publication): boolean {
   return layer.publicationId === publication.id && layer.packet.source.sha256 === publication.hash.toLowerCase() && layer.packet.source.format === publication.format;
@@ -39,7 +44,7 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 function identities(layer: BloomLayer): string[] {
-  return [layer.id,...layer.packet.contributions.map(c => c.id),...(layer.witnesses??[]).map(w=>w.id)];
+  return [layer.id,...layer.packet.contributions.map(c => c.id),...(layer.witnesses??[]).map(w=>w.id),...(layer.branches??[]).map(b=>b.id)];
 }
 /** Exact repeated acceptance is idempotent; any conflicting packet or contribution identity refuses the entire merge. */
 export function mergeBloomLayers(existing: readonly BloomLayer[], incoming: readonly BloomLayer[]): {adds:BloomLayer[]; updates:BloomLayer[]} {
@@ -73,8 +78,19 @@ export function mergeBloomLayers(existing: readonly BloomLayer[], incoming: read
         merged.push(witness);
       }
       if (merged.length>MAX_WITNESSES) throw new Error('Witness history limit reached. No changes made.');
-      if (merged.length>(old.witnesses?.length??0)) {
-        const updated = {...old,witnesses:merged}; // preserve local acceptance and all dissent
+      const branches=[...(old.branches??[])];
+      for (const branch of layer.branches??[]) {
+        const prior=branches.find(b=>b.id===branch.id);
+        if (prior) {
+          if (canonical(prior)!==canonical(branch)) throw new Error('Conflicting hypothesis branch identity. No changes made.');
+          continue;
+        }
+        if (occupied.has(branch.id)) throw new Error('Conflicting hypothesis branch identity. No changes made.');
+        occupied.add(branch.id);branches.push(branch);
+      }
+      if (branches.length>MAX_BRANCHES) throw new Error('Hypothesis branch limit reached. No changes made.');
+      if (merged.length>(old.witnesses?.length??0)||branches.length>(old.branches?.length??0)) {
+        const updated = {...old,...(merged.length?{witnesses:merged}:{}),...(branches.length?{branches}:{})}; // preserve local acceptance and all dissent
         map.set(layer.id,updated); updates.push(updated);
       }
       continue;

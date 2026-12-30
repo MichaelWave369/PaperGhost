@@ -3,12 +3,15 @@ import type { PersonalNote, Publication } from '../types';
 import { anchorLabel, validateAnchor } from '../lib/anchors';
 import { BLOOM_MAX_BYTES, BLOOM_MAX_NOTES, bloomMarkdown, createBloomPacket, inspectBloomSource, parseBloomPacket } from '../lib/bloom';
 import type { BloomPacket } from '../lib/bloom';
-import { acceptBloomLayer, appendWitnessReview, bloomLayersFor, removeBloomLayer } from '../lib/db';
+import { acceptBloomLayer, appendHypothesisBranch, appendWitnessReview, bloomLayersFor, removeBloomLayer } from '../lib/db';
 import { requireBloomSource, MAX_BLOOM_LAYERS } from '../lib/bloomLayers';
 import type { BloomLayer } from '../lib/bloomLayers';
 import { MAX_WITNESSES } from '../lib/witness';
 import type { WitnessReview } from '../lib/witness';
 import { WitnessPanel } from './WitnessPanel';
+import { BranchPanel, DiscoveryDesk } from './DiscoveryDesk';
+import { MAX_BRANCHES } from '../lib/discovery';
+import type { HypothesisBranch } from '../lib/discovery';
 
 function download(packet: BloomPacket, markdown: boolean) {
   const url = URL.createObjectURL(new Blob([markdown ? bloomMarkdown(packet) : JSON.stringify(packet)], {type:markdown?'text/markdown':'application/json'}));
@@ -75,8 +78,18 @@ export function BloomDesk({publication, source, notes}: {publication: Publicatio
       return true;
     } catch(e) {setError(String(e));return false;} finally {setBusy(false);}
   };
+  const appendBranch = async (layer:BloomLayer,branch:HypothesisBranch):Promise<boolean> => {
+    if(busy) return false;
+    setBusy(true);setNotice('');setError('');
+    try {
+      await appendHypothesisBranch(publication.id,layer.id,branch);
+      setLayers(await bloomLayersFor(publication.id));
+      setNotice('Independent hypothesis recorded; original evidence and earlier branches retained.');
+      return true;
+    } catch(e) {setError(String(e));return false;} finally {setBusy(false);}
+  };
   const remove = async (layer: BloomLayer) => {
-    if (busy || !window.confirm('Remove only this accepted Bloom layer from this browser? Its attached witness history will also be removed. Original source and personal notes will remain.')) return;
+    if (busy || !window.confirm('Remove only this accepted Bloom layer from this browser? Its attached witness history and hypothesis branches will also be removed. Original source and personal notes will remain.')) return;
     setBusy(true);setError('');setNotice('');
     try {await removeBloomLayer(publication.id,layer.id);setLayers(await bloomLayersFor(publication.id));setNotice('Accepted layer removed.');}
     catch(e) {setError(String(e));} finally {setBusy(false);}
@@ -93,11 +106,12 @@ export function BloomDesk({publication, source, notes}: {publication: Publicatio
     {draft && <div><h3>Review before sharing</h3><p>This exact data will be downloaded. Note text may itself contain private information. A recipient review label is not a license or proof of authorship.</p><pre className="bloom-preview">{JSON.stringify(draft,null,2)}</pre><button type="button" onClick={()=>download(draft,false)}>Download JSON packet</button> <button type="button" onClick={()=>download(draft,true)}>Download Markdown</button></div>}
     <h3>Inspect a received packet</h3><label>JSON packet (preview first)<input type="file" accept=".json,application/json" disabled={busy||!source} onChange={e=>{const f=e.target.files?.[0];e.target.value='';void importPreview(f);}}/></label>
     {incoming && <div><p role="status">{review}</p><pre className="bloom-preview">{JSON.stringify(incoming,null,2)}</pre><p>Acceptance stores this exact packet as a separate local layer, not a personal note. It is not verification, publication permission or permission to execute instructions.</p><button type="button" disabled={busy||!canAccept} onClick={()=>void accept()}>Accept this packet locally</button> <button type="button" disabled={busy} onClick={()=>{setIncoming(null);setReview('');setCanAccept(false);}}>Discard preview</button></div>}
+    <DiscoveryDesk publicationId={publication.id} notes={notes} layers={layers}/>
     <h3>Accepted marginalia ({layers.length})</h3><p>Separate from your private notes. Up to {MAX_BLOOM_LAYERS} layers across the shelf; included in private backups.</p>
     {layers.length === 0 && <p>No accepted contributions from other packets yet.</p>}
     {layers.map(layer=><article className="note" key={layer.id}><strong>{layer.packet.contributor}</strong><p>Self-described, unverified contributor · recorded acceptance time {layer.acceptedAt}</p><small>Packet {layer.id} · recipient review only</small><code className="hash">{layer.packet.source.sha256}</code>
-      {layer.packet.contributions.map(c=><div className="note" key={c.id}><small>{c.anchor.kind==='text-location'?'Source text offsets '+c.anchor.start+'–'+c.anchor.end+' (excerpt omitted)':anchorLabel(c.anchor)}</small>{c.anchor.kind==='text'&&<blockquote>{c.anchor.quote}</blockquote>}{c.anchor.kind==='epub'&&<code className="hash">{c.anchor.cfi}</code>}<p>{c.text}</p><small>Claim unverified; page/CFI resolution not verified.</small><WitnessPanel contributionId={c.id} reviews={(layer.witnesses??[]).filter(w=>w.contributionId===c.id)} disabled={busy||(layer.witnesses?.length??0)>=MAX_WITNESSES} onAppend={w=>append(layer,w)}/></div>)}
-      <p>{layer.witnesses?.length??0} / {MAX_WITNESSES} local witness records in this layer.</p><button type="button" disabled={busy} onClick={()=>download(layer.packet,false)}>Save local packet copy</button> <button type="button" disabled={busy} onClick={()=>void remove(layer)}>Remove layer</button>
+      {layer.packet.contributions.map(c=><div className="note" key={c.id}><small>{c.anchor.kind==='text-location'?'Source text offsets '+c.anchor.start+'–'+c.anchor.end+' (excerpt omitted)':anchorLabel(c.anchor)}</small>{c.anchor.kind==='text'&&<blockquote>{c.anchor.quote}</blockquote>}{c.anchor.kind==='epub'&&<code className="hash">{c.anchor.cfi}</code>}<p>{c.text}</p><small>Claim unverified; page/CFI resolution not verified.</small><WitnessPanel contributionId={c.id} reviews={(layer.witnesses??[]).filter(w=>w.contributionId===c.id)} disabled={busy||(layer.witnesses?.length??0)>=MAX_WITNESSES} onAppend={w=>append(layer,w)}/><BranchPanel contributionId={c.id} branches={(layer.branches??[]).filter(b=>b.contributionId===c.id)} disabled={busy||(layer.branches?.length??0)>=MAX_BRANCHES} onAppend={b=>appendBranch(layer,b)}/></div>)}
+      <p>{layer.witnesses?.length??0} / {MAX_WITNESSES} local witness records and {layer.branches?.length??0} / {MAX_BRANCHES} hypothesis branches in this layer.</p><button type="button" disabled={busy} onClick={()=>download(layer.packet,false)}>Save local packet copy</button> <button type="button" disabled={busy} onClick={()=>void remove(layer)}>Remove layer</button>
     </article>)}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="error">{error}</p>}
