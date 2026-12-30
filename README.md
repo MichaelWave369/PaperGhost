@@ -139,3 +139,7 @@ See [docs/ROADMAP.md](docs/ROADMAP.md) for next stages.
 Software first, hardware later. Source bytes remain unmodified. Personal imports are private by default; never assume a right to redistribute third-party works. Basic reading does not require accounts or subscriptions. Keep accessibility and honest receipts above spectacle.
 
 MIT License © 2026 Michael Hughes and contributors.
+
+### ΦBloom369 R13 — selected Bloom Packets
+
+Open a publication's Notes panel. Save anchored notes, then select 1–12 notes, enter a contributor label, and prepare an exact preview. Source quotations are opt-in; source filenames, titles, local IDs, other notes and source files are never included automatically. JSON is the bounded portable exchange format; Markdown is a literal, human-readable rendering. A received JSON packet can be inspected against the currently open source without storing it. A hash match identifies source bytes, not truth, permission or authorship. There is no network dispatch, model call or automatic acceptance. Imported previews disappear when the notes panel is closed; original notes and v1 backups are unchanged.

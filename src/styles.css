@@ -562,3 +562,12 @@ h1 em { color: #d8bf84; font-weight: 400; }
 .offline-desk .outline-button:hover:not(:disabled), .empty-shelf .outline-button:hover:not(:disabled) {
   background: #e4d8c0;
 }
+
+/* Explicit local-only Bloom preparation and preview. */
+.bloom-desk { margin-top: 1.25rem; border-top: 1px solid currentColor; padding-top: 1rem; }
+.bloom-desk fieldset { min-width: 0; border: 1px solid currentColor; padding: .75rem; }
+.bloom-desk label { display: block; margin: .55rem 0; overflow-wrap: anywhere; }
+.bloom-desk label.bloom-selection { display: flex; align-items: flex-start; gap: .5rem; }
+.bloom-desk input[type=checkbox] { flex: 0 0 auto; width: auto; margin-top: .25rem; }
+.bloom-desk input:not([type=checkbox]) { max-width: 100%; }
+.bloom-preview { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8em; }
