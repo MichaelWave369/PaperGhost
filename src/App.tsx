@@ -87,7 +87,7 @@ function App() {
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-      setNotice('GhostShelf backup prepared. Keep the downloaded ZIP somewhere safe; it includes your source files and private notes.');
+      setNotice('GhostShelf backup prepared. Keep the downloaded ZIP somewhere safe; it includes your source files, private notes and accepted Bloom layers.');
     } catch (reason) {
       setError('GhostShelf backup failed: ' + String(reason));
     } finally { setBusy(false); }
@@ -104,7 +104,7 @@ function App() {
       window.dispatchEvent(new Event('paperghost:restore'));
       setNotice('Restored ' + summary.restored + ' publications; ' + summary.skipped +
         ' already on this shelf. Notes, InkLedger receipts, ' + summary.learningTrails +
-        ' new learning trails and ' + summary.worksheets + ' new worksheets were included.');
+        ' new learning trails, ' + summary.worksheets + ' new worksheets and ' + summary.bloomLayers + ' new Bloom layers were included.');
     } catch (reason) {
       setError('Could not restore GhostShelf: ' + String(reason));
     } finally {
@@ -119,7 +119,7 @@ function App() {
     setVerification(null);
     try {
       const review = await verifyShelfBackup(file);
-      setVerification({ message: 'Backup checks passed: ' + review.publications + ' sources, ' + friendlyBytes(review.sourceBytes) + '. No records restored or changed. Storage capacity and actual restoration remain untested.', failed: false });
+      setVerification({ message: 'Backup checks passed: ' + review.publications + ' sources, ' + friendlyBytes(review.sourceBytes) + (review.bloomLayers ? ', ' + review.bloomLayers + ' Bloom layers' : '') + '. No records restored or changed. Storage capacity and actual restoration remain untested.', failed: false });
     } catch (reason) {
       setVerification({ message: 'Backup verification failed: ' + String(reason), failed: true });
     } finally {
@@ -227,7 +227,7 @@ function App() {
   };
 
   const removePublication = async (publication: Publication) => {
-    if (!window.confirm('Remove ' + publication.title + ' and its local notes/receipts from this browser?')) return;
+    if (!window.confirm('Remove ' + publication.title + ' and its local notes, receipts and accepted Bloom layers from this browser?')) return;
     try {
       await deletePublication(publication.id);
       if (activeId === publication.id) setActiveId(null);
