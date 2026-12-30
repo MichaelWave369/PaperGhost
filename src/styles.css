@@ -571,3 +571,6 @@ h1 em { color: #d8bf84; font-weight: 400; }
 .bloom-desk input[type=checkbox] { flex: 0 0 auto; width: auto; margin-top: .25rem; }
 .bloom-desk input:not([type=checkbox]) { max-width: 100%; }
 .bloom-preview { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8em; }
+
+.pressroom-preview { overflow-wrap: anywhere; }
+.pressroom-preview p, .pressroom-preview h2, .pressroom-preview h3 { white-space: pre-wrap; }
