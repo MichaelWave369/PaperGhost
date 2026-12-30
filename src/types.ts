@@ -26,11 +26,17 @@ export interface Publication {
   skin: PageSkin;
 }
 
+export type ReadingAnchor =
+  | { kind: 'page'; sourceSha256: string; page: number }
+  | { kind: 'epub'; sourceSha256: string; cfi: string }
+  | { kind: 'text'; sourceSha256: string; start: number; end: number; quote: string };
+
 export interface PersonalNote {
   id: string;
   publicationId: string;
   text: string;
   createdAt: string;
+  anchor?: ReadingAnchor;
 }
 
 export interface InkReceipt {
