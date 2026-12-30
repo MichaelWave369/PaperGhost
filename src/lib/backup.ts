@@ -210,8 +210,8 @@ export async function exportShelfBackup(): Promise<Blob> {
   return createBackupArchive(items, notes, receipts, await allLearningProgress(), await allWorksheetDrafts());
 }
 
-/** Verifies every file before writing any record. A storage transaction commits all records or none. */
-export async function restoreShelfBackup(archive: Blob): Promise<RestoreSummary> {
+/** Read and validate an archive without accessing or changing the local shelf. */
+async function readVerifiedBackup(archive: Blob): Promise<{ manifest: BackupManifest; sources: { publication: Publication; source: Blob }[] }> {
   if (!archive.size || archive.size > MAX_BACKUP_BYTES) {
     throw new Error('Choose a GhostShelf ZIP backup smaller than 550 MB.');
   }
@@ -227,49 +227,27 @@ export async function restoreShelfBackup(archive: Blob): Promise<RestoreSummary>
   try { raw = JSON.parse(manifestText); }
   catch { throw new Error('The backup manifest is invalid JSON.'); }
   const manifest = validateManifest(raw);
-  const existing = await allPublications();
-  const byId = new Map(existing.map(item => [item.id, item]));
   const sources: { publication: Publication; source: Blob }[] = [];
-  const skipped = new Set<string>();
-
   for (const item of manifest.publications) {
-    const saved = byId.get(item.metadata.id);
-    if (saved && saved.hash !== item.metadata.hash) {
-      throw new Error('A different local publication already has this backup ID. No changes were made.');
-    }
     const entry = zip.file(item.sourcePath);
     if (!entry) throw new Error('A backed-up source file is missing: ' + item.metadata.title);
     const data = await entry.async('blob');
     if (data.size !== item.metadata.size || (await sha256(data)) !== item.metadata.hash) {
       throw new Error('A backed-up source failed the integrity check: ' + item.metadata.title + '. No changes were made.');
     }
-    if (saved) {
-      skipped.add(item.metadata.id);
-    } else {
-      sources.push({ publication: item.metadata, source: data });
-    }
+    sources.push({ publication: item.metadata, source: data });
   }
+  return { manifest, sources };
+}
 
-  // Existing local trail progress wins; a restored archive cannot silently reset it.
-  const existingProgress = await allLearningProgress();
-  const knownProgressIds = new Set(existingProgress.map(progress => progress.id));
-  const incomingProgress = (manifest.learningProgress ?? [])
-    .filter(progress => !knownProgressIds.has(progress.id));
+/** Check source integrity and schema only; this does not guarantee browser storage or a future restore. */
+export async function verifyShelfBackup(archive: Blob): Promise<{ publications: number; sourceBytes: number }> {
+  const { sources } = await readVerifiedBackup(archive);
+  return { publications: sources.length, sourceBytes: sources.reduce((sum, item) => sum + item.source.size, 0) };
+}
 
-  // Never silently overwrite a local worksheet with a copy from a backup.
-  const existingDrafts = await allWorksheetDrafts();
-  const localDraftIds = new Set(existingDrafts.map(draft => draft.id));
-  const incomingDrafts = (manifest.worksheetDrafts ?? [])
-    .filter(draft => !localDraftIds.has(draft.id));
-
-  // Preserve existing publication reading state and restore all new records atomically.
-  await restoreSnapshot(sources, manifest.notes, manifest.receipts, incomingProgress, incomingDrafts);
-  return {
-    restored: sources.length,
-    skipped: skipped.size,
-    notes: manifest.notes.length,
-    receipts: manifest.receipts.length,
-    learningTrails: incomingProgress.length,
-    worksheets: incomingDrafts.length
-  };
+/** Verify every source before a single atomic merge; local records take precedence. */
+export async function restoreShelfBackup(archive: Blob): Promise<RestoreSummary> {
+  const { manifest, sources } = await readVerifiedBackup(archive);
+  return restoreSnapshot(sources, manifest.notes, manifest.receipts, manifest.learningProgress, manifest.worksheetDrafts);
 }
