@@ -3,9 +3,12 @@ import type { PersonalNote, Publication } from '../types';
 import { anchorLabel, validateAnchor } from '../lib/anchors';
 import { BLOOM_MAX_BYTES, BLOOM_MAX_NOTES, bloomMarkdown, createBloomPacket, inspectBloomSource, parseBloomPacket } from '../lib/bloom';
 import type { BloomPacket } from '../lib/bloom';
-import { acceptBloomLayer, bloomLayersFor, removeBloomLayer } from '../lib/db';
+import { acceptBloomLayer, appendWitnessReview, bloomLayersFor, removeBloomLayer } from '../lib/db';
 import { requireBloomSource, MAX_BLOOM_LAYERS } from '../lib/bloomLayers';
 import type { BloomLayer } from '../lib/bloomLayers';
+import { MAX_WITNESSES } from '../lib/witness';
+import type { WitnessReview } from '../lib/witness';
+import { WitnessPanel } from './WitnessPanel';
 
 function download(packet: BloomPacket, markdown: boolean) {
   const url = URL.createObjectURL(new Blob([markdown ? bloomMarkdown(packet) : JSON.stringify(packet)], {type:markdown?'text/markdown':'application/json'}));
@@ -62,8 +65,18 @@ export function BloomDesk({publication, source, notes}: {publication: Publicatio
       setNotice(outcome === 'added' ? 'Accepted as a separate local layer. Claims and attribution are unverified.' : 'Already accepted. Original record retained.');
     } catch(e) {setError(String(e));} finally {setBusy(false);}
   };
+  const append = async (layer: BloomLayer, witness: WitnessReview): Promise<boolean> => {
+    if (busy) return false;
+    setBusy(true);setNotice('');setError('');
+    try {
+      await appendWitnessReview(publication.id,layer.id,witness);
+      setLayers(await bloomLayersFor(publication.id));
+      setNotice('Local witness appended; earlier reviews and packet are unchanged.');
+      return true;
+    } catch(e) {setError(String(e));return false;} finally {setBusy(false);}
+  };
   const remove = async (layer: BloomLayer) => {
-    if (busy || !window.confirm('Remove only this accepted Bloom layer from this browser? Original source and personal notes will remain.')) return;
+    if (busy || !window.confirm('Remove only this accepted Bloom layer from this browser? Its attached witness history will also be removed. Original source and personal notes will remain.')) return;
     setBusy(true);setError('');setNotice('');
     try {await removeBloomLayer(publication.id,layer.id);setLayers(await bloomLayersFor(publication.id));setNotice('Accepted layer removed.');}
     catch(e) {setError(String(e));} finally {setBusy(false);}
@@ -83,8 +96,8 @@ export function BloomDesk({publication, source, notes}: {publication: Publicatio
     <h3>Accepted marginalia ({layers.length})</h3><p>Separate from your private notes. Up to {MAX_BLOOM_LAYERS} layers across the shelf; included in private backups.</p>
     {layers.length === 0 && <p>No accepted contributions from other packets yet.</p>}
     {layers.map(layer=><article className="note" key={layer.id}><strong>{layer.packet.contributor}</strong><p>Self-described, unverified contributor · recorded acceptance time {layer.acceptedAt}</p><small>Packet {layer.id} · recipient review only</small><code className="hash">{layer.packet.source.sha256}</code>
-      {layer.packet.contributions.map(c=><div className="note" key={c.id}><small>{c.anchor.kind==='text-location'?'Source text offsets '+c.anchor.start+'–'+c.anchor.end+' (excerpt omitted)':anchorLabel(c.anchor)}</small>{c.anchor.kind==='text'&&<blockquote>{c.anchor.quote}</blockquote>}{c.anchor.kind==='epub'&&<code className="hash">{c.anchor.cfi}</code>}<p>{c.text}</p><small>Claim unverified; page/CFI resolution not verified.</small></div>)}
-      <button type="button" disabled={busy} onClick={()=>download(layer.packet,false)}>Save local packet copy</button> <button type="button" disabled={busy} onClick={()=>void remove(layer)}>Remove layer</button>
+      {layer.packet.contributions.map(c=><div className="note" key={c.id}><small>{c.anchor.kind==='text-location'?'Source text offsets '+c.anchor.start+'–'+c.anchor.end+' (excerpt omitted)':anchorLabel(c.anchor)}</small>{c.anchor.kind==='text'&&<blockquote>{c.anchor.quote}</blockquote>}{c.anchor.kind==='epub'&&<code className="hash">{c.anchor.cfi}</code>}<p>{c.text}</p><small>Claim unverified; page/CFI resolution not verified.</small><WitnessPanel contributionId={c.id} reviews={(layer.witnesses??[]).filter(w=>w.contributionId===c.id)} disabled={busy||(layer.witnesses?.length??0)>=MAX_WITNESSES} onAppend={w=>append(layer,w)}/></div>)}
+      <p>{layer.witnesses?.length??0} / {MAX_WITNESSES} local witness records in this layer.</p><button type="button" disabled={busy} onClick={()=>download(layer.packet,false)}>Save local packet copy</button> <button type="button" disabled={busy} onClick={()=>void remove(layer)}>Remove layer</button>
     </article>)}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="error">{error}</p>}
