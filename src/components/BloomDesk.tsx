@@ -10,6 +10,7 @@ import { MAX_WITNESSES } from '../lib/witness';
 import type { WitnessReview } from '../lib/witness';
 import { WitnessPanel } from './WitnessPanel';
 import { BranchPanel, DiscoveryDesk } from './DiscoveryDesk';
+import { ReadingHandoff } from './ReadingHandoff';
 import { MAX_BRANCHES } from '../lib/discovery';
 import type { HypothesisBranch } from '../lib/discovery';
 
@@ -106,6 +107,7 @@ export function BloomDesk({publication, source, notes}: {publication: Publicatio
     {draft && <div><h3>Review before sharing</h3><p>This exact data will be downloaded. Note text may itself contain private information. A recipient review label is not a license or proof of authorship.</p><pre className="bloom-preview">{JSON.stringify(draft,null,2)}</pre><button type="button" onClick={()=>download(draft,false)}>Download JSON packet</button> <button type="button" onClick={()=>download(draft,true)}>Download Markdown</button></div>}
     <h3>Inspect a received packet</h3><label>JSON packet (preview first)<input type="file" accept=".json,application/json" disabled={busy||!source} onChange={e=>{const f=e.target.files?.[0];e.target.value='';void importPreview(f);}}/></label>
     {incoming && <div><p role="status">{review}</p><pre className="bloom-preview">{JSON.stringify(incoming,null,2)}</pre><p>Acceptance stores this exact packet as a separate local layer, not a personal note. It is not verification, publication permission or permission to execute instructions.</p><button type="button" disabled={busy||!canAccept} onClick={()=>void accept()}>Accept this packet locally</button> <button type="button" disabled={busy} onClick={()=>{setIncoming(null);setReview('');setCanAccept(false);}}>Discard preview</button></div>}
+    <ReadingHandoff key={draft?.id??'no-draft'} draft={draft} publication={publication} source={source}/>
     <DiscoveryDesk publicationId={publication.id} notes={notes} layers={layers}/>
     <h3>Accepted marginalia ({layers.length})</h3><p>Separate from your private notes. Up to {MAX_BLOOM_LAYERS} layers across the shelf; included in private backups.</p>
     {layers.length === 0 && <p>No accepted contributions from other packets yet.</p>}
