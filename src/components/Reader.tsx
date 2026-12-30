@@ -13,6 +13,7 @@ import { friendlyBytes, localDate, naturalCompare } from '../lib/utils';
 import { anchorLabel, validateAnchor, exactTextAnchor } from '../lib/anchors';
 import { sha256 } from '../lib/backup';
 import { GhostMark } from './GhostMark';
+import { BloomDesk } from './BloomDesk';
 import { addBookmark, bookmarkMatches, bookmarkTarget, canBookmark, removeBookmark } from '../lib/bookmarks';
 import { comicNextPage, comicPreviousPage, comicSpreadPages, comicSpreadStart, PDF_FOLD_REGIONS } from '../lib/readingLayout';
 import type { FoldRegion } from '../lib/readingLayout';
@@ -547,6 +548,7 @@ export function Reader({ publication, onChange, onClose }: ReaderProps) {
             {anchorError && <p role="alert" className="error">{anchorError}</p>}
             <button type="button" onClick={() => void saveNote()} disabled={!draft.trim() || saving}>Save note</button>
             {notes.length ? notes.map(note => <div className="note" key={note.id}><small>{localDate(note.createdAt)}{note.anchor ? " · " + anchorLabel(note.anchor) : " · No source anchor"}</small>{note.anchor?.kind === "text" && <blockquote>{note.anchor.quote}</blockquote>}{note.anchor?.kind === 'epub' && <code className="hash">{note.anchor.cfi}</code>}<p>{note.text}</p></div>) : <p className="sidebar-empty">No notes yet.</p>}
+            <BloomDesk key={publication.id} publication={publication} source={blob} notes={notes}/>
           </aside>
         ) : null}
         {showLedger ? (
